@@ -224,3 +224,13 @@ body {
   font-size: 12px;
   color: rgba(255, 255, 255, 0.6);
 }
+
+/* Logs gravados no celular: um por linha, nome e botões */
+#device-logs {
+  margin-top: 12px;
+}
+
+#device-logs .settings-row span {
+  flex: 1 1 100%;
+  word-break: break-all;
+}

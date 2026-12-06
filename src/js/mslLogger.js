@@ -10,10 +10,19 @@
 // das colunas já existentes pra qualquer análise por nome de coluna (não por
 // posição) continuar funcionando em cima de logs novos.
 //
-// Sem java.io aqui — o navegador não tem sistema de arquivos direto, então
-// isso usa a File System Access API (showSaveFilePicker + stream gravável),
-// Chromium-only, mesma exigência da WebSerial que o resto do app já tem.
+// Sem java.io aqui — o navegador não tem sistema de arquivos direto. No
+// computador: File System Access API (showSaveFilePicker + stream
+// gravável), o arquivo vai direto pra pasta escolhida. No celular essa API
+// não existe: grava no armazenamento privado do site (DeviceSink, abaixo) e
+// baixa o arquivo ao parar.
 const TICK_MS = 100; // 10Hz, igual ao Android
+
+// No celular o log vai pro armazenamento do site (OPFS) a cada FLUSH_MS, não
+// só no fim: a aba pode morrer no meio (bateria, celular matou o Chrome) e o
+// que já foi gravado continua lá pra baixar depois — o mesmo motivo do
+// fsync periódico do MslLogger.java.
+const FLUSH_MS = 5000;
+const DEVICE_LOG_DIR = 'logs';
 
 // Nomes batidos contra um log .msl exportado direto do TunerStudio (sem
 // nosso app, carro só com Speeduino) — a maioria já era igual, só
@@ -32,9 +41,122 @@ const COLUMN_UNITS = [
   'rpm/s', 'kpa/s', '%/s', '', 'bits', '%',
 ];
 
+/** Baixa um arquivo pelo navegador (no Android cai em Downloads). Tipo
+ * genérico de propósito: com text/plain o Android renomeia pra .msl.txt. */
+export function downloadBlob(blob, name) {
+  const url = URL.createObjectURL(new Blob([blob], { type: 'application/octet-stream' }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
+
+async function deviceLogDir(create) {
+  if (!navigator.storage?.getDirectory) return null;
+  const root = await navigator.storage.getDirectory();
+  return root.getDirectoryHandle(DEVICE_LOG_DIR, { create });
+}
+
+/** Logs gravados no aparelho (os que ainda não foram apagados), do mais
+ * novo pro mais velho: [{ name, size }]. */
+export async function listDeviceLogs() {
+  try {
+    const dir = await deviceLogDir(false);
+    if (!dir) return [];
+    const out = [];
+    for await (const handle of dir.values()) {
+      if (handle.kind !== 'file') continue;
+      const file = await handle.getFile();
+      out.push({ name: handle.name, size: file.size });
+    }
+    return out.sort((a, b) => b.name.localeCompare(a.name));
+  } catch {
+    return []; // pasta ainda não existe
+  }
+}
+
+export async function downloadDeviceLog(name) {
+  const dir = await deviceLogDir(false);
+  const file = await (await dir.getFileHandle(name)).getFile();
+  downloadBlob(file, name);
+}
+
+export async function deleteDeviceLog(name) {
+  const dir = await deviceLogDir(false);
+  await dir.removeEntry(name);
+}
+
+/** Destino do log no celular: arquivo no armazenamento privado do site,
+ * acrescentado a cada FLUSH_MS. Se o navegador não deixar escrever lá, fica
+ * só em memória (perde o log se a aba morrer, mas ainda grava). */
+class DeviceSink {
+  static async create(name) {
+    const sink = new DeviceSink(name);
+    await sink._init();
+    return sink;
+  }
+
+  constructor(name) {
+    this.name = name;
+    this.handle = null;
+    this.memory = null;
+    this.pending = [];
+    this.timer = null;
+    this.chain = Promise.resolve();
+  }
+
+  async _init() {
+    try {
+      const dir = await deviceLogDir(true);
+      this.handle = await dir.getFileHandle(this.name, { create: true });
+      // Testa a escrita já aqui: melhor cair pra memória agora do que
+      // descobrir no primeiro flush, com linhas já perdidas.
+      await (await this.handle.createWritable()).close();
+      // Pede pro navegador não limpar o armazenamento do site sozinho.
+      navigator.storage.persist?.().catch(() => {});
+    } catch (e) {
+      console.warn('[MSL] sem armazenamento do site, log só em memória:', e);
+      this.handle = null;
+      this.memory = [];
+    }
+    this.timer = setInterval(() => this._flush(), FLUSH_MS);
+  }
+
+  write(text) {
+    if (this.memory) this.memory.push(text);
+    else this.pending.push(text);
+  }
+
+  _flush() {
+    this.chain = this.chain
+      .then(async () => {
+        if (!this.handle || this.pending.length === 0) return;
+        const data = this.pending.join('');
+        this.pending = [];
+        const size = (await this.handle.getFile()).size;
+        const w = await this.handle.createWritable({ keepExistingData: true });
+        await w.write({ type: 'write', position: size, data });
+        await w.close();
+      })
+      .catch((e) => console.warn('[MSL] erro ao gravar no aparelho:', e));
+    return this.chain;
+  }
+
+  async close() {
+    clearInterval(this.timer);
+    await this._flush();
+    const blob = this.memory ? new Blob(this.memory) : await this.handle.getFile();
+    downloadBlob(blob, this.name);
+  }
+}
+
 export class MslLogger {
   constructor() {
     this._writable = null;
+    this._deviceSink = null;
     this._recording = false;
     this._paused = false;
     this._startTime = 0;
@@ -87,34 +209,44 @@ export class MslLogger {
     this._paused = false;
   }
 
-  /** Abre o diálogo "Salvar como", cria o arquivo e escreve o cabeçalho.
-   * @returns nome do arquivo escolhido (pra mostrar na UI) */
+  /** Grava direto num arquivo escolhido pelo usuário? (computador). Sem
+   * isso, o log fica no aparelho e é baixado ao parar (celular). */
+  static savesToChosenFile() {
+    return 'showSaveFilePicker' in window;
+  }
+
+  /** Cria o arquivo (no computador, pelo diálogo "Salvar como") e escreve
+   * o cabeçalho.
+   * @returns nome do arquivo (pra mostrar na UI) */
   async start() {
-    if (!('showSaveFilePicker' in window)) {
-      throw new Error('Gravação de log precisa do File System Access API — Chrome/Edge');
-    }
-
     const filename = `${this._formatTimestamp(new Date())}.msl`;
-    const handle = await window.showSaveFilePicker({
-      suggestedName: filename,
-      types: [{ description: 'Log MSL (TunerStudio)', accept: { 'text/plain': ['.msl'] } }],
-    });
-    this._writable = await handle.createWritable();
-
     const header =
       'speeduino 202501: Speeduino 2025.01.7\n' +
-      `Capture Date: ${new Date().toString()}, File author: lambda_web\n` +
+      `Capture Date: ${new Date().toString()}, File author: efi\n` +
       '#\n' +
       COLUMN_NAMES.join('\t') + '\n' +
       COLUMN_UNITS.join('\t') + '\n';
-    await this._writable.write(header);
+
+    let name = filename;
+    if (MslLogger.savesToChosenFile()) {
+      const handle = await window.showSaveFilePicker({
+        suggestedName: filename,
+        types: [{ description: 'Log MSL (TunerStudio)', accept: { 'text/plain': ['.msl'] } }],
+      });
+      this._writable = await handle.createWritable();
+      await this._writable.write(header);
+      name = handle.name || filename;
+    } else {
+      this._deviceSink = await DeviceSink.create(filename);
+      this._deviceSink.write(header);
+    }
 
     this._startTime = Date.now();
     this._recording = true;
     this._paused = false;
     this._timer = setInterval(() => this._tick(), TICK_MS);
 
-    return handle.name || filename;
+    return name;
   }
 
   async stop() {
@@ -134,6 +266,14 @@ export class MslLogger {
         console.warn('[MSL] erro ao fechar log:', e);
       }
       this._writable = null;
+    }
+    if (this._deviceSink) {
+      try {
+        await this._deviceSink.close();
+      } catch (e) {
+        console.warn('[MSL] erro ao fechar log:', e);
+      }
+      this._deviceSink = null;
     }
   }
 
@@ -176,6 +316,10 @@ export class MslLogger {
     ];
     const line = fields.join('\t') + '\n';
 
+    if (this._deviceSink) {
+      this._deviceSink.write(line);
+      return;
+    }
     this._rowQueue = this._rowQueue
       .then(() => this._writable && this._writable.write(line))
       .catch((e) => console.warn('[MSL] erro ao escrever linha:', e));

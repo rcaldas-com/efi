@@ -1,0 +1,83 @@
+# efi — painel, lambda e log da Speeduino/OBD2 no navegador
+
+`efi.rcaldas.com`. App web estático (HTML/CSS/JS puro, ES modules, sem
+bundler nem framework) servido por nginx. Toda a conversa com o hardware
+acontece **no navegador** (WebSerial no computador, WebUSB no celular); o
+servidor só entrega arquivos e nunca vê USB nem dado do carro.
+
+Repo `rcaldas-com/efi` (público), submódulo `efi/` da stack `rcaldas`
+(`rcaldas-com/dev`). Até 12/2026 era a pasta `web/` do repo
+`rcaldas-com/obd2` (histórico preservado no split). O obd2 continua com o
+resto: o app Android da multimídia (`lambda_android`), o firmware da
+Speeduino (`firmware/`: fw.py, builds, inventário) e o filtro de log
+(`filter_log/ve_filter.py`). **Leia o `CLAUDE.md` do obd2** para o carro, as
+duas ECUs, o protocolo, as colunas do log e os porquês de cada tela: este
+app é porte daquele.
+
+## Dev e produção
+
+- **Dev:** serviço `efi` no `docker-compose.yml` da stack (`nginx:alpine`
+  com `src/` montado e `nginx.dev.conf`), em `http://localhost:8420`. Precisa
+  de contexto seguro para WebSerial/WebUSB: `localhost` conta, IP da rede
+  não. O service worker não é registrado em `localhost` (o cache dele
+  mostraria a versão anterior a cada edição).
+- **Backend da tela de firmware** só em dev: serviço `efi-fw` da stack,
+  `obd2/firmware/server.py` em `/api/fw/`, aceito só da própria máquina.
+- **Produção:** `Dockerfile` (nginx com `nginx.conf`, sem `/api/fw/` e
+  **sem** os arquivos da tela de firmware — o `app.js` esconde o link quando
+  `firmware.html` não existe). Pipeline normal do Monitor: push no `main`
+  → build → promover.
+- Testes: `node --test` (Node 22+, sem dependências).
+
+## Celular (Android): WebUSB, log e tela
+
+O Chrome do Android tem WebSerial, mas só lista portas **Bluetooth**
+(USB nativo só a partir do Chrome 148 e em poucos aparelhos). Por isso:
+
+- **`usbSerial.js`**: porta serial por WebUSB com a mesma interface da do
+  WebSerial (`open`/`readable`/`writable`/`setSignals`/`close`); o
+  `SerialSession` escolhe uma ou outra (`useWebUsb()`: Android → WebUSB) e
+  o resto do app não sabe a diferença. **Só CDC-ACM** (ATmega16U2 do Mega,
+  inclusive clones com 16U2). CH340/FTDI/CP210x/PL2303 dão erro com o nome
+  do chip; o CH340 é o próximo (ELM327 USB costuma ser CH340), quando houver
+  hardware pra testar. Ao abrir, liga DTR+RTS como o WebSerial nativo — o
+  Mega reseta nessa borda e o `speeduino.js` já espera o boot.
+- **Log**: sem `showSaveFilePicker` no Android, o `.msl` vai pro
+  armazenamento privado do site (OPFS), acrescentado a cada 5s (a aba pode
+  morrer no meio), e é baixado ao parar. Os logs ficam listados em
+  Configurações (Baixar/Apagar) até serem apagados. Sem OPFS, fica em
+  memória.
+- **Tela sempre ligada** (Wake Lock) enquanto houver conexão ou log: com a
+  tela apagada o navegador suspende a aba e para poll e log. Só funciona com
+  o app na frente — diferente do lambda_android, que segue em segundo plano.
+- **PWA** (`manifest.webmanifest`, `sw.js`): instala e abre sem internet.
+  Cache stale-while-revalidate: depois de um deploy, a 1ª abertura ainda é a
+  versão anterior. Arquivo novo que precisa abrir offline desde a primeira
+  vez entra na lista `SHELL` do `sw.js`.
+
+## Arquivos (porte do lambda_android)
+
+- `serial.js` — porte de `UsbSerialSession`, com uma diferença deliberada:
+  um único loop de leitura (`_pump`) por trás de um buffer de bytes, em vez
+  de repetir `reader.read()` a cada timeout (uma leitura abandonada roubaria
+  o próximo pedaço de dado — o WebSerial não tem `read(buf, timeoutMs)`).
+  Serve o texto do ELM327 (`readUntil`) e o binário da Speeduino.
+- `elm327.js` / `speeduino.js` — porte de `Elm327Manager`/`SpeeduinoManager`,
+  mesmos PIDs, offsets, escalas e CRC32.
+- `dashboard.js` — porte de `DashboardView` em Canvas 2D.
+- `lambdaChart.js` — gráfico de lambda (sondas do OBD2).
+- `alerts.js` — `AlertManager`, só tensão baixa e água quente.
+- `mslLogger.js` — `MslLogger`, mesmas colunas/ordem (nomes do TunerStudio).
+- `app.js` — dois loops de poll independentes (ELM327 respeita a tela ativa;
+  Speeduino roda sempre), troca de tela, alertas, log, wake lock.
+- Tela de firmware: `firmware.html`, `firmware.js`, `stk500v2.js`
+  (gravação STK500v2 pelo navegador). Pensada para suporte remoto a
+  clientes (o cliente liga o notebook na USB da Speeduino e abre o site);
+  vai pra produção quando tiver login e backend publicado.
+
+## Ainda não portado
+
+Tela de ponto (`KnockWatch` + `IgnitionChartView` do lambda_android, com REF
+e bipe), velocidade do GPS como coluna do log, e gravação na ECU (ver o
+plano no `CLAUDE.md` do obd2: RAM primeiro, sem burn, Δ nas 4 células;
+referência de implementação no Speedroid, `~/Speedroid`).

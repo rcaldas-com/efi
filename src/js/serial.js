@@ -15,6 +15,12 @@
 // tudo que chega num buffer de BYTES bruto; quem espera resposta (texto do
 // ELM327 ou binário da Speeduino) só espera esse buffer, nunca disputa o
 // reader diretamente.
+//
+// A porta vem do WebSerial (computador) ou do WebUSB (celular Android, ver
+// usbSerial.js) — as duas têm readable/writable/setSignals/close, então
+// daqui pra baixo nada muda.
+import { requestUsbSerialPort, useWebUsb, serialAvailable } from './usbSerial.js';
+
 export class SerialSession {
   constructor() {
     this.port = null;
@@ -30,10 +36,12 @@ export class SerialSession {
    * usbProductId} pra restringir o que aparece no diálogo, mesmo papel do
    * device_filter.xml do app Android. */
   async open(baudRate, filters) {
-    if (!('serial' in navigator)) {
-      throw new Error('WebSerial não disponível — precisa de Chrome/Edge, acessando via http://localhost (não IP de rede)');
+    if (!serialAvailable()) {
+      throw new Error('Sem acesso a porta serial neste navegador — use o Chrome (ou Edge) em https ou http://localhost');
     }
-    this.port = await navigator.serial.requestPort(filters ? { filters } : {});
+    this.port = useWebUsb()
+      ? await requestUsbSerialPort(filters)
+      : await navigator.serial.requestPort(filters ? { filters } : {});
     await this.port.open({ baudRate, dataBits: 8, stopBits: 1, parity: 'none' });
     this.writer = this.port.writable.getWriter();
     this.reader = this.port.readable.getReader();

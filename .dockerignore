@@ -1,0 +1,5 @@
+.git
+.gitattributes
+.dockerignore
+nginx.dev.conf
+*.md

@@ -15,7 +15,8 @@ import { SpeeduinoManager } from './speeduino.js';
 import { LambdaChartView } from './lambdaChart.js';
 import { DashboardView } from './dashboard.js';
 import { AlertManager } from './alerts.js';
-import { MslLogger } from './mslLogger.js';
+import { MslLogger, listDeviceLogs, downloadDeviceLog, deleteDeviceLog } from './mslLogger.js';
+import { serialAvailable } from './usbSerial.js';
 
 const POLL_INTERVAL_MS = 50; // igual ao Android — os PIDs/timeouts do ELM327 já controlam o ritmo real
 const ALERT_CHECK_INTERVAL_MS = 3000; // cadência lenta de voltagem/água na tela de lambda
@@ -48,6 +49,8 @@ const els = {
   btnLogStart: document.getElementById('btn-log-start'),
   btnLogStop: document.getElementById('btn-log-stop'),
   logStatus: document.getElementById('log-status'),
+  deviceLogs: document.getElementById('device-logs'),
+  firmwareSection: document.getElementById('firmware-section'),
 };
 
 const elm327 = new Elm327Manager();
@@ -100,6 +103,7 @@ async function connect() {
     els.btnConnect.hidden = true;
     els.btnDisconnect.hidden = false;
     startPolling();
+    updateWakeLock();
   } catch (e) {
     console.error(e);
     setStatus('Falha ao conectar: ' + (e.message || e));
@@ -116,6 +120,7 @@ async function disconnect() {
   els.btnConnect.hidden = false;
   els.btnConnect.disabled = false;
   els.btnDisconnect.hidden = true;
+  updateWakeLock();
 }
 
 function startPolling() {
@@ -209,6 +214,7 @@ async function connectSpeeduino() {
     els.btnConnectSpeeduino.hidden = true;
     els.btnDisconnectSpeeduino.hidden = false;
     startSpeeduinoPolling();
+    updateWakeLock();
   } catch (e) {
     console.error(e);
     setSpeeduinoStatus('Falha ao conectar: ' + (e.message || e));
@@ -226,6 +232,7 @@ async function disconnectSpeeduino() {
   els.btnConnectSpeeduino.hidden = false;
   els.btnConnectSpeeduino.disabled = false;
   els.btnDisconnectSpeeduino.hidden = true;
+  updateWakeLock();
 }
 
 function startSpeeduinoPolling() {
@@ -322,6 +329,7 @@ async function startLog() {
   try {
     await mslLogger.start();
     updateLogUI();
+    updateWakeLock();
   } catch (e) {
     // AbortError = usuário cancelou o diálogo "Salvar como" — não é erro.
     if (e.name !== 'AbortError') {
@@ -334,6 +342,37 @@ async function startLog() {
 async function stopLog() {
   await mslLogger.stop();
   updateLogUI();
+  updateWakeLock();
+  if (!MslLogger.savesToChosenFile()) {
+    els.logStatus.textContent = 'Log baixado (pasta Downloads). Fica também na lista abaixo.';
+    renderDeviceLogs();
+  }
+}
+
+// Logs gravados no celular (armazenamento do site): ficam aqui até apagar,
+// pra baixar de novo se o download se perdeu ou a aba morreu no meio.
+async function renderDeviceLogs() {
+  const logs = await listDeviceLogs();
+  els.deviceLogs.innerHTML = '';
+  els.deviceLogs.hidden = logs.length === 0;
+  for (const log of logs) {
+    const row = document.createElement('div');
+    row.className = 'settings-row';
+    const label = document.createElement('span');
+    label.textContent = `${log.name} (${(log.size / 1024).toFixed(0)} kB)`;
+    const btnGet = document.createElement('button');
+    btnGet.textContent = 'Baixar';
+    btnGet.addEventListener('click', () => downloadDeviceLog(log.name));
+    const btnDel = document.createElement('button');
+    btnDel.textContent = 'Apagar';
+    btnDel.addEventListener('click', async () => {
+      if (!confirm(`Apagar ${log.name} do aparelho?`)) return;
+      await deleteDeviceLog(log.name);
+      renderDeviceLogs();
+    });
+    row.append(label, btnGet, btnDel);
+    els.deviceLogs.appendChild(row);
+  }
 }
 
 els.btnLogStart.addEventListener('click', startLog);
@@ -349,13 +388,50 @@ els.btnDisconnect.addEventListener('click', disconnect);
 els.btnConnectSpeeduino.addEventListener('click', connectSpeeduino);
 els.btnDisconnectSpeeduino.addEventListener('click', disconnectSpeeduino);
 
-if (!('serial' in navigator)) {
-  setStatus('WebSerial indisponível — abra em Chrome/Edge via http://localhost');
-  setSpeeduinoStatus('WebSerial indisponível');
+if (!serialAvailable()) {
+  setStatus('Sem acesso a USB/serial neste navegador — use o Chrome');
+  setSpeeduinoStatus('Sem acesso a USB/serial');
   els.btnConnect.disabled = true;
   els.btnConnectSpeeduino.disabled = true;
 }
-if (!('showSaveFilePicker' in window)) {
-  els.btnLogStart.disabled = true;
-  els.logStatus.textContent = 'Log indisponível neste navegador';
+renderDeviceLogs();
+
+// ---- Tela sempre ligada ----
+// Com o celular no painel do carro, a tela apagar no meio do teste derruba
+// tudo: o navegador suspende a aba (para o poll e o log). Fica ligada
+// enquanto houver conexão ou log; o sistema solta a trava quando a aba sai
+// da frente, então ela é pedida de novo ao voltar.
+let wakeLock = null;
+
+async function updateWakeLock() {
+  const wanted = elm327.isConnected() || speeduino.isConnected() || mslLogger.isRecording();
+  if (!('wakeLock' in navigator)) return;
+  if (wanted && !wakeLock && document.visibilityState === 'visible') {
+    try {
+      wakeLock = await navigator.wakeLock.request('screen');
+      wakeLock.addEventListener('release', () => { wakeLock = null; });
+    } catch (e) {
+      console.warn('[wakeLock]', e);
+    }
+  } else if (!wanted && wakeLock) {
+    await wakeLock.release().catch(() => {});
+    wakeLock = null;
+  }
+}
+
+document.addEventListener('visibilitychange', updateWakeLock);
+
+// ---- Firmware ----
+// A tela de firmware depende do backend local (/api/fw) e não vai pra
+// produção por enquanto (ver Dockerfile): sem ela, some o link.
+fetch('firmware.html', { method: 'HEAD' })
+  .then((r) => { if (!r.ok) els.firmwareSection.hidden = true; })
+  .catch(() => { els.firmwareSection.hidden = true; });
+
+// ---- PWA ----
+// Fora do localhost: em dev, o cache do service worker mostraria a versão
+// anterior de cada arquivo editado na primeira recarga.
+const devHost = ['localhost', '127.0.0.1'].includes(location.hostname);
+if ('serviceWorker' in navigator && !devHost) {
+  navigator.serviceWorker.register('sw.js').catch((e) => console.warn('[sw]', e));
 }
