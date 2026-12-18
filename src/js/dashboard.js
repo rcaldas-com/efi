@@ -43,6 +43,8 @@ const RPM_RED = 5500;
 const TACH_HALF_W = 1.07;
 const TACH_TOP = 1.07;
 const TACH_H = TACH_TOP + 0.92;
+// Constante de tempo da média do consumo instantâneo.
+const CONSUMPTION_TAU_MS = 1500;
 
 function rpmColor(rpm) {
   if (rpm == null) return COLOR_GREEN;
@@ -130,6 +132,27 @@ export class DashboardView {
     // Config da tune (null = desconhecido → mostra).
     this.flexEnabled = null;
     this.fanMode = null;
+    this.vssEnabled = null;
+    this.iacMode = null; // 'stepper' | 'pwm' | null (sem IAC ou liga/desliga)
+    // Consumo e IAC (consumo suavizado: a 10 Hz o L/h pula muito com o PW).
+    this.speeduinoIdle = null;
+    this.fuelLphRaw = null;
+    this.fuelLphAvg = null;
+    this.speedAvg = null;
+    this._avgT = 0;
+    // Consumo médio desde o último abastecimento (FuelTrip, do app).
+    this.tripAvgKml = null;
+    this.tripKm = 0;
+    // Toque numa leitura: o app decide o que fazer (MÉDIA → zerar).
+    this.onReadoutTap = null;
+    this._hits = [];
+    canvas.addEventListener('click', (ev) => {
+      const r = canvas.getBoundingClientRect();
+      const x = ev.clientX - r.left;
+      const y = ev.clientY - r.top;
+      const hit = this._hits.find((b) => x >= b.x0 && x <= b.x1 && y >= b.y0 && y <= b.y1);
+      if (hit && this.onReadoutTap) this.onReadoutTap(hit.key);
+    });
 
     this._resize();
     this._resizeObserver = new ResizeObserver(() => this._resize());
@@ -172,14 +195,37 @@ export class DashboardView {
     this.speeduinoCoolant = data.coolantC ?? null;
     this.speeduinoIat = data.iatC ?? null;
     this.speeduinoSpeed = data.vssKmh ?? null;
+    this.speeduinoIdle = data.idleLoad ?? null;
+    this._averageConsumption(data.fuelLph ?? null, data.vssKmh ?? null, data.timestamp ?? Date.now());
     this.speeduinoStale = false;
     this._draw();
   }
 
+  /** Média móvel exponencial (~1,5s) do L/h e da velocidade — o km/l
+   * instantâneo sai da razão das duas médias. */
+  _averageConsumption(lph, kmh, t) {
+    this.fuelLphRaw = lph;
+    if (lph == null) { this.fuelLphAvg = this.speedAvg = null; return; }
+    const dt = this._avgT ? Math.min(2000, Math.max(0, t - this._avgT)) : 0;
+    this._avgT = t;
+    const a = this.fuelLphAvg == null ? 1 : 1 - Math.exp(-dt / CONSUMPTION_TAU_MS);
+    this.fuelLphAvg = this.fuelLphAvg == null ? lph : this.fuelLphAvg + a * (lph - this.fuelLphAvg);
+    const v = kmh ?? 0;
+    this.speedAvg = this.speedAvg == null ? v : this.speedAvg + a * (v - this.speedAvg);
+  }
+
+  /** Consumo médio acumulado (km/l desde o último zerar). */
+  setTrip({ avgKml, km }) {
+    this.tripAvgKml = avgKml ?? null;
+    this.tripKm = km ?? 0;
+  }
+
   /** O que a tune tem habilitado (lido uma vez por conexão). */
-  setSpeeduinoConfig({ flexEnabled, fanMode }) {
+  setSpeeduinoConfig({ flexEnabled, fanMode, vssEnabled, iacMode }) {
     this.flexEnabled = flexEnabled ?? null;
     this.fanMode = fanMode ?? null;
+    this.vssEnabled = vssEnabled ?? null;
+    this.iacMode = iacMode ?? null;
     this._draw();
   }
 
@@ -206,8 +252,10 @@ export class DashboardView {
     this.speeduinoLambda = this.speeduinoLambdaTarget = null;
     this.speeduinoFanOn = this.speeduinoFanDuty = null;
     this.speeduinoRpm = this.speeduinoCoolant = this.speeduinoIat = this.speeduinoSpeed = null;
+    this.speeduinoIdle = this.fuelLphRaw = this.fuelLphAvg = this.speedAvg = null;
+    this._avgT = 0;
     this.speeduinoStale = false;
-    this.flexEnabled = this.fanMode = null;
+    this.flexEnabled = this.fanMode = this.vssEnabled = this.iacMode = null;
     this._draw();
   }
 
@@ -246,27 +294,44 @@ export class DashboardView {
       side = { x: tachW + pad, y: pad, w: w - tachW - 2 * pad, h: h - 2 * pad };
     }
 
-    // Tamanho único de valor pras duas faixas (cúpulas e leituras), pra
-    // ficar harmônico: o menor que cabe nas duas.
-    const readouts = this._readoutItems();
+    // Leituras: o par de consumo (instantâneo + média) vai no vão entre MAP
+    // e TPS, em cima das cúpulas; o resto na faixa de baixo — até 4 por
+    // linha, mais que isso duas linhas.
+    const { top, bottom } = this._readoutItems();
+    const rows = bottom.length > 4
+      ? [bottom.slice(0, Math.ceil(bottom.length / 2)), bottom.slice(Math.ceil(bottom.length / 2))]
+      : [bottom];
     const barW = Math.max(44, Math.min(side.w * 0.15, 76));
-    const domeCellW = (side.w - 2 * barW - 2 * pad) / 2;
-    const rDome = Math.max(10, Math.min(domeCellW * 0.46, (side.h * 0.56) / 1.75));
-    const readCellW = side.w / readouts.length;
-    const valuePx = Math.max(14, Math.min(rDome * 0.62, readCellW * 0.36, side.h * 0.44 * 0.42));
+    const midW = side.w - 2 * barW - 2 * pad;
+    const domeCellW = midW / 2;
+    let rDome = Math.max(10, Math.min(domeCellW * 0.46, (side.h * 0.56) / 1.75));
+
+    // Tamanho único de valor pra tudo (cúpulas e leituras), pra ficar
+    // harmônico: o menor que cabe na largura das células e na altura.
+    // Alturas em múltiplos do valor v: leitura ≈ 2,07v, rótulo da cúpula
+    // ≈ 0,76v, vão entre linhas 0,35v.
+    const coef = 0.76 + (top.length ? 2.42 : 0) + rows.length * 2.07 + (rows.length - 1) * 0.35;
+    rDome = Math.min(rDome, side.h * 0.3);
+    const cellLimits = [rDome * 0.62, (side.w / rows[0].length) * 0.36];
+    if (top.length) cellLimits.push((midW / top.length) * 0.36);
+    const valuePx = Math.max(14, Math.min(...cellLimits, (side.h * 0.92 - rDome * 1.08) / coef));
     const labelPx = Math.max(11, valuePx * 0.4);
     const unitPx = Math.max(10, valuePx * 0.36);
     const fonts = { valuePx, labelPx, unitPx };
 
     // Altura que cada faixa precisa de fato; o que sobra vira vãos iguais
-    // (sem faixa vazia sobrando embaixo nem cúpula grudada no fundo). As
-    // barras ganham um pouco mais que as cúpulas.
+    // (sem faixa vazia sobrando embaixo nem cúpula grudada no fundo).
     const domeH = rDome * 1.08 + labelPx * 1.9;
     const readH = valuePx + unitPx * 1.3 + labelPx * 1.5;
-    const tempsH = Math.min(side.h * 0.62, domeH * 1.6 + labelPx * 1.5);
-    const gap = Math.max(0, (side.h - tempsH - readH) / 3);
-    const tempsBox = { x: side.x, y: side.y + gap, w: side.w, h: tempsH };
-    const readBox = { x: side.x, y: tempsBox.y + tempsH + gap, w: side.w, h: readH };
+    const rowGap = valuePx * 0.35;
+    const topH = top.length ? readH + rowGap : 0;
+    // Sem o par de cima, as barras ganham um pouco mais que as cúpulas.
+    const midH = top.length ? topH + domeH : Math.min(side.h * 0.62, domeH * 1.6 + labelPx * 1.5);
+    const readTotal = rows.length * readH + (rows.length - 1) * rowGap;
+    const gap = Math.max(0, (side.h - midH - readTotal) / 3);
+    const tempsBox = { x: side.x, y: side.y + gap, w: side.w, h: midH };
+    const readY = tempsBox.y + midH + gap;
+    this._hits = [];
 
     // ---- Conta-giros ----
     const rTach = Math.min(tachBox.w / 2 / TACH_HALF_W, tachBox.h / TACH_H);
@@ -284,10 +349,19 @@ export class DashboardView {
       fmt(this.speeduinoTps), '%',
       this.speeduinoTps != null ? this.speeduinoTps / 100 : 0, this._sd(tpsColor(this.speeduinoTps)), fonts);
 
-    // Cúpula centrada na altura da faixa (base = centro da meia-lua).
-    const domeBaseY = tb.y + (tb.h - domeH) / 2 + rDome * 1.08;
-    const domeX1 = tb.x + barW + pad + domeCellW / 2;
-    const domeX2 = tb.x + tb.w - barW - pad - domeCellW / 2;
+    // Par de consumo no vão entre as barras, em cima das cúpulas.
+    const midX = tb.x + barW + pad;
+    top.forEach((item, i) => {
+      const cellW = midW / top.length;
+      this._readout(midX + cellW * (i + 0.5), tb.y, readH, item, fonts, cellW);
+    });
+
+    // Cúpulas embaixo do par (ou centradas na faixa, sem ele).
+    const domeBaseY = top.length
+      ? tb.y + topH + rDome * 1.08
+      : tb.y + (tb.h - domeH) / 2 + rDome * 1.08;
+    const domeX1 = midX + domeCellW / 2;
+    const domeX2 = midX + domeCellW * 1.5;
     // Água e ar seguem a fonte de quem mandou: se for a Speeduino e ela
     // caiu, ficam cinza também.
     const coolantFromSd = this.coolantTemp == null;
@@ -306,23 +380,34 @@ export class DashboardView {
       this.shownIat != null ? (this.shownIat - 10) / 50 : 0,
       iatFromSd ? this._sd(intakeAirColor(this.shownIat)) : intakeAirColor(this.shownIat), fonts);
 
-    // ---- Faixa de baixo: Ponto | Flex | Baro | Ventoinha ----
-    readouts.forEach((item, i) => {
-      const x = readBox.x + readCellW * (i + 0.5);
-      this._readout(x, readBox.y, readBox.h, item, fonts);
+    // ---- Faixa de baixo: Consumo | Ponto | Flex | Baro | IAC | Ventoinha ----
+    rows.forEach((row, r) => {
+      const y = readY + r * (readH + rowGap);
+      const cellW = side.w / row.length;
+      row.forEach((item, i) => {
+        this._readout(side.x + cellW * (i + 0.5), y, readH, item, fonts, cellW);
+      });
     });
   }
 
-  /** Leituras da faixa de baixo; Flex e ventoinha só se habilitados na tune
+  /** top: par de consumo (só com VSS configurado — sem velocidade não há
+   * km/l). bottom: o resto; Flex e ventoinha só se habilitados na tune
    * (desconhecido = mostra, que é o comportamento de antes). */
   _readoutItems() {
-    const items = [
-      { label: 'PONTO', value: fmt(this.speeduinoAdvance), unit: '°', color: this._sd(COLOR_GREEN) },
-    ];
+    const top = this.vssEnabled === true ? [this._consumptionItem(), this._tripItem()] : [];
+    const items = [];
+    items.push({ label: 'PONTO', value: fmt(this.speeduinoAdvance), unit: '°', color: this._sd(COLOR_GREEN) });
     if (this.flexEnabled !== false) {
       items.push({ label: 'FLEX', value: this.speeduinoFlexPct != null ? String(this.speeduinoFlexPct) : '—', unit: '% etanol', color: this._sd(COLOR_GREEN) });
     }
     items.push({ label: 'BARO', value: fmt(this.speeduinoBaro), unit: 'kPa', color: this._sd(COLOR_GREEN) });
+    // IAC só com controle de lenta por válvula (passo ou PWM).
+    if (this.iacMode) {
+      items.push({
+        label: 'IAC', value: fmt(this.speeduinoIdle),
+        unit: this.iacMode === 'stepper' ? 'passos' : '%', color: this._sd(COLOR_GREEN),
+      });
+    }
     if (this.fanMode !== 0) {
       const on = this.speeduinoFanOn === 1;
       const pwm = this.fanMode === 2;
@@ -335,7 +420,37 @@ export class DashboardView {
         color: this._sd(on ? COLOR_CYAN : COLOR_ARC_BG),
       });
     }
-    return items;
+    return { top, bottom: items };
+  }
+
+  /** Média desde o último abastecimento — tocar pede pra zerar. */
+  _tripItem() {
+    const km = this.tripKm >= 10 ? this.tripKm.toFixed(0) : this.tripKm.toFixed(1);
+    return {
+      key: 'trip', label: 'MÉDIA',
+      value: this.tripAvgKml != null ? (this.tripAvgKml >= 99.5 ? '99+' : this.tripAvgKml.toFixed(1)) : '—',
+      unit: `km/l · ${km} km`, color: COLOR_CYAN,
+    };
+  }
+
+  /** Parado (< 5 km/h): L/h. Andando: km/l instantâneo (∞ no corte de
+   * combustível). Sem a vazão do bico nas Configurações, avisa. */
+  _consumptionItem() {
+    const item = { label: 'CONSUMO', value: '—', unit: 'km/l', color: this._sd(COLOR_GREEN) };
+    if (this.fuelLphAvg == null) {
+      if (this.speeduinoRpm != null) item.unit = 'defina o bico';
+      return item;
+    }
+    if (this.speedAvg < 5) {
+      item.value = this.fuelLphAvg.toFixed(1);
+      item.unit = 'L/h';
+    } else if (this.fuelLphAvg < 0.05) {
+      item.value = '∞';
+    } else {
+      const kml = this.speedAvg / this.fuelLphAvg;
+      item.value = kml >= 99.5 ? '99+' : kml.toFixed(1);
+    }
+    return item;
   }
 
   /** Conta-giros: ponteiro + zonas coloridas de fundo (verde/amarelo/
@@ -476,8 +591,9 @@ export class DashboardView {
 
   /** Leitura sem arco, mesma tipografia da cúpula: valor, unidade embaixo,
    * rótulo por último. Ventoinha troca o valor por um ícone. */
-  _readout(cx, y, h, item, fonts) {
+  _readout(cx, y, h, item, fonts, cellW = 0) {
     const ctx = this.ctx;
+    if (item.key) this._hits.push({ key: item.key, x0: cx - cellW / 2, x1: cx + cellW / 2, y0: y, y1: y + h });
     const { valuePx, labelPx, unitPx } = fonts;
     const blockH = valuePx + unitPx * 1.3 + labelPx * 1.5;
     const top = y + (h - blockH) / 2;

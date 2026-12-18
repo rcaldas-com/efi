@@ -65,6 +65,32 @@
       </section>
 
       <section>
+        <h3>Consumo</h3>
+        <label>Vazão do bico (lb/h)
+          <input id="cfg-inj-flow" type="number" step="0.1" min="0" inputmode="decimal" placeholder="ex.: 19">
+        </label>
+        <p class="settings-hint" id="inj-flow-hint">Aparece no painel quando a tune tem VSS. A Speeduino não guarda
+          a vazão do bico (no TunerStudio fica no vehicle.properties).</p>
+        <label>Correção do consumo (%)
+          <input id="cfg-fuel-factor" type="number" step="0.1" min="1" inputmode="decimal">
+        </label>
+        <div class="settings-row"><span id="trip-summary"></span></div>
+        <div class="settings-row">
+          <button id="btn-trip-reset">Zerar média (tanque cheio)</button>
+        </div>
+        <label>Litros que couberam ao reabastecer
+          <input id="cfg-trip-liters" type="number" step="0.01" min="0" inputmode="decimal">
+        </label>
+        <div class="settings-row">
+          <button id="btn-trip-calibrate">Calibrar</button>
+          <span id="trip-calibrate-status"></span>
+        </div>
+        <p class="settings-hint">Para calibrar: encha o tanque e zere a média (aqui ou tocando em MÉDIA no painel);
+          rode com o painel conectado; reabasteça até a mesma referência, digite os litros que couberam e toque em
+          Calibrar — a correção passa a fazer a média bater com o real (e zera de novo pra próxima medição).</p>
+      </section>
+
+      <section>
         <h3>Log combinado (.msl)</h3>
         <button id="btn-log-start">Gravar log</button>
         <button id="btn-log-stop" hidden>Parar log</button>

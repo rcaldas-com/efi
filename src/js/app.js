@@ -16,6 +16,7 @@ import { LambdaChartView } from './lambdaChart.js';
 import { DashboardView } from './dashboard.js';
 import { AlertManager } from './alerts.js';
 import { MslLogger, listDeviceLogs, downloadDeviceLog, deleteDeviceLog } from './mslLogger.js';
+import { FuelTrip, calibratedFactor, CC_MIN_PER_LB_H } from './fuelTrip.js';
 import { serialAvailable } from './usbSerial.js';
 import { DeviceLink } from './deviceLink.js';
 
@@ -45,6 +46,14 @@ const els = {
   cfgVoltageHyst: document.getElementById('cfg-voltage-hyst'),
   cfgTempMax: document.getElementById('cfg-temp-max'),
   cfgTempHyst: document.getElementById('cfg-temp-hyst'),
+  cfgInjFlow: document.getElementById('cfg-inj-flow'),
+  injFlowHint: document.getElementById('inj-flow-hint'),
+  cfgFuelFactor: document.getElementById('cfg-fuel-factor'),
+  tripSummary: document.getElementById('trip-summary'),
+  btnTripReset: document.getElementById('btn-trip-reset'),
+  cfgTripLiters: document.getElementById('cfg-trip-liters'),
+  btnTripCalibrate: document.getElementById('btn-trip-calibrate'),
+  tripCalibrateStatus: document.getElementById('trip-calibrate-status'),
   btnSaveAlerts: document.getElementById('btn-save-alerts'),
 
   btnLogStart: document.getElementById('btn-log-start'),
@@ -56,6 +65,16 @@ const els = {
 
 const elm327 = new Elm327Manager();
 const speeduino = new SpeeduinoManager();
+// Vazão do bico pro consumo instantâneo — a Speeduino não guarda (no
+// TunerStudio fica no vehicle.properties do projeto), então fica aqui.
+// Em lb/h (como vem na especificação do bico); o cálculo usa cc/min.
+const INJ_FLOW_KEY = 'efi.injFlowLbH';
+const FUEL_FACTOR_KEY = 'efi.fuelFactor';
+let injFlowLbH = parseFloat(localStorage.getItem(INJ_FLOW_KEY)) || null;
+speeduino.injFlowCcMin = injFlowLbH ? injFlowLbH * CC_MIN_PER_LB_H : null;
+speeduino.fuelFactor = parseFloat(localStorage.getItem(FUEL_FACTOR_KEY)) || 1;
+// Consumo médio desde o último abastecimento.
+const fuelTrip = new FuelTrip();
 const chart = new LambdaChartView(els.chartCanvas);
 const dashboard = new DashboardView(els.dashboardCanvas);
 const alertManager = new AlertManager();
@@ -249,7 +268,13 @@ const speeduinoLink = new DeviceLink({
     if (!ok) throw new Error('assinatura não confere — porta errada?');
     await speeduino.readStoich();
     await speeduino.readConfig();
-    dashboard.setSpeeduinoConfig({ flexEnabled: speeduino.flexEnabled, fanMode: speeduino.fanMode });
+    const iac = speeduino.iacAlgorithm;
+    dashboard.setSpeeduinoConfig({
+      flexEnabled: speeduino.flexEnabled,
+      fanMode: speeduino.fanMode,
+      vssEnabled: speeduino.vssMode != null ? speeduino.vssMode !== 0 : null,
+      iacMode: iac == null || iac < 2 ? null : (speeduino.iacIsStepper() ? 'stepper' : 'pwm'),
+    });
   },
   onStatus: setSpeeduinoStatus,
   onUp: () => {
@@ -314,6 +339,8 @@ async function speeduinoPollLoop() {
     speeduinoLink.reportRead(ok);
     if (ok) {
       mslLogger.updateSpeeduino(data);
+      fuelTrip.add(data.fuelLph, data.vssKmh, data.timestamp);
+      dashboard.setTrip(fuelTrip);
       lastSpeeduinoData = data;
       dashboard.updateSpeeduinoData(data);
       // Sem OBD2 o pollLoop do ELM327 nem roda: gráfico de lambda, tensão na
@@ -360,6 +387,8 @@ function openSettings() {
   els.cfgVoltageHyst.value = alertManager.voltageHysteresis;
   els.cfgTempMax.value = alertManager.tempMax;
   els.cfgTempHyst.value = alertManager.tempHysteresis;
+  els.cfgInjFlow.value = injFlowLbH ?? '';
+  renderFuelSettings();
   els.settingsPanel.hidden = false;
 }
 
@@ -379,6 +408,76 @@ function saveAlertSettings() {
 els.btnSettings.addEventListener('click', openSettings);
 els.btnCloseSettings.addEventListener('click', closeSettings);
 els.btnSaveAlerts.addEventListener('click', saveAlertSettings);
+// ---- Consumo: vazão, correção, média e calibração ----
+
+function renderFuelSettings() {
+  els.cfgFuelFactor.value = (speeduino.fuelFactor * 100).toFixed(1);
+  els.injFlowHint.textContent = injFlowLbH
+    ? `= ${(injFlowLbH * CC_MIN_PER_LB_H).toFixed(0)} cc/min. Aparece no painel quando a tune tem VSS.`
+    : 'Aparece no painel quando a tune tem VSS. A Speeduino não guarda a vazão do bico (no TunerStudio fica no vehicle.properties).';
+  const since = new Date(fuelTrip.since).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' });
+  const avg = fuelTrip.avgKml;
+  els.tripSummary.textContent = `Desde ${since}: ${fuelTrip.km.toFixed(1)} km, ${fuelTrip.liters.toFixed(2)} L` +
+    (avg != null ? ` → ${avg.toFixed(2)} km/l` : '');
+}
+
+function setFuelFactor(f) {
+  const old = speeduino.fuelFactor;
+  speeduino.fuelFactor = f;
+  localStorage.setItem(FUEL_FACTOR_KEY, String(f));
+  // Litros já somados passam a valer com a correção nova.
+  fuelTrip.scaleLiters(f / old);
+  dashboard.setTrip(fuelTrip);
+}
+
+function resetTrip() {
+  fuelTrip.reset();
+  dashboard.setTrip(fuelTrip);
+  renderFuelSettings();
+}
+
+els.cfgInjFlow.addEventListener('change', () => {
+  const v = parseFloat(els.cfgInjFlow.value);
+  injFlowLbH = v > 0 ? v : null;
+  speeduino.injFlowCcMin = injFlowLbH ? injFlowLbH * CC_MIN_PER_LB_H : null;
+  if (injFlowLbH) localStorage.setItem(INJ_FLOW_KEY, String(v));
+  else localStorage.removeItem(INJ_FLOW_KEY);
+  renderFuelSettings();
+});
+
+els.cfgFuelFactor.addEventListener('change', () => {
+  const pct = parseFloat(els.cfgFuelFactor.value);
+  if (pct > 0) setFuelFactor(pct / 100);
+  renderFuelSettings();
+});
+
+els.btnTripReset.addEventListener('click', () => {
+  if (confirm('Zerar o consumo médio? Faça isso com o tanque cheio.')) resetTrip();
+});
+
+els.btnTripCalibrate.addEventListener('click', () => {
+  const real = parseFloat(els.cfgTripLiters.value);
+  const f = calibratedFactor(speeduino.fuelFactor, real, fuelTrip.liters);
+  if (f == null) {
+    els.tripCalibrateStatus.textContent = 'Digite os litros e rode antes com a média zerada.';
+    return;
+  }
+  const computed = fuelTrip.liters;
+  const msg = `O app somou ${computed.toFixed(2)} L; couberam ${real.toFixed(2)} L.\n` +
+    `Correção ${(speeduino.fuelFactor * 100).toFixed(1)}% → ${(f * 100).toFixed(1)}%. ` +
+    'Aplicar e zerar a média pra próxima medição?';
+  if (!confirm(msg)) return;
+  const kml = fuelTrip.km / real;
+  setFuelFactor(f);
+  resetTrip();
+  els.cfgTripLiters.value = '';
+  els.tripCalibrateStatus.textContent = `Calibrado: real ${kml.toFixed(2)} km/l, correção ${(f * 100).toFixed(1)}%.`;
+});
+
+// Tocar em MÉDIA no painel = zerar (com confirmação).
+dashboard.onReadoutTap = (key) => {
+  if (key === 'trip' && confirm('Encheu o tanque? Zerar o consumo médio.')) resetTrip();
+};
 
 // ---- Log ----
 
@@ -513,6 +612,7 @@ async function updateWakeLock() {
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden') {
     mslLogger.flush();
+    fuelTrip.save();
   } else {
     speeduinoLink.check();
     elmLink.check();

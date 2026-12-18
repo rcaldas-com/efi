@@ -35,11 +35,14 @@ const COLUMN_NAMES = [
   'Time', 'RPM', 'MAP', 'TPS', 'CLT', 'IAT', 'Baro Pressure', 'Gbaro',
   'VE _Current', 'Gammae', 'Lambda Target', 'Lambda', 'Lambda2', 'Ethanol',
   'rpm/s', 'MAPdot', 'TPS DOT', 'DFCO', 'Engine', 'Accel Enrich',
+  // Mesmo nome do TunerStudio ([Datalog] do .ini): passos ou %, conforme a válvula.
+  'IAC value',
 ];
 const COLUMN_UNITS = [
   's', 'rpm', 'kpa', '%', '', '', 'kpa', '%',
   '%', '%', 'O2', 'O2', 'O2', '%',
   'rpm/s', 'kpa/s', '%/s', '', 'bits', '%',
+  '',
 ];
 
 /** Baixa um arquivo pelo navegador (no Android cai em Downloads). Tipo
@@ -334,6 +337,7 @@ export class MslLogger {
       sd?.dfco != null ? String(sd.dfco) : '',
       sd?.engineStatus != null ? String(sd.engineStatus) : '',
       sd?.accelEnrichPct != null ? sd.accelEnrichPct.toFixed(0) : '',
+      sd?.idleLoad != null ? String(sd.idleLoad) : '',
     ];
     const line = fields.join('\t') + '\n';
 

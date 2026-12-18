@@ -70,7 +70,21 @@ O Chrome do Android tem WebSerial, mas só lista portas **Bluetooth**
   arquivo novo ao reconectar (celular).
 - `elm327.js` / `speeduino.js` — porte de `Elm327Manager`/`SpeeduinoManager`,
   mesmos PIDs, offsets, escalas e CRC32.
-- `dashboard.js` — porte de `DashboardView` em Canvas 2D.
+- `dashboard.js` — porte de `DashboardView` em Canvas 2D. Leituras que
+  dependem da tune só aparecem se ela tiver (lido ao conectar,
+  `readConfig()`): FLEX, ventoinha, CONSUMO (VSS ligado) e IAC (lenta por
+  passo ou PWM).
+- **Consumo instantâneo** (`fuelFlowLph` em `speeduino.js`): a Speeduino não
+  calcula; é o mesmo princípio do TunerStudio (duty × vazão × bicos), menos o
+  tempo morto — `(PW1 − injOpen×batCorrection) × nSquirts × rpm/2 × bicos ×
+  vazão × correção`. A vazão do bico é configuração do app, em lb/h (×10,5 →
+  cc/min; no TS fica no `vehicle.properties`); km/l = média da velocidade /
+  média do L/h (~1,5s); parado mostra L/h.
+- **Consumo médio e calibração** (`fuelTrip.js`): km e litros somados desde o
+  último "zerar" (tanque cheio), no localStorage; intervalo > 1s entre
+  leituras não soma (igual ao TS). Calibrar = litros que couberam no tanque ÷
+  litros que o app somou → nova correção (%). No painel, CONSUMO e MÉDIA ficam
+  no vão entre MAP e TPS; tocar em MÉDIA pede pra zerar.
 - `lambdaChart.js` — gráfico de lambda (sondas do OBD2).
 - `alerts.js` — `AlertManager`, só tensão baixa e água quente.
 - `mslLogger.js` — `MslLogger`, mesmas colunas/ordem (nomes do TunerStudio).

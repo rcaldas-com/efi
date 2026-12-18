@@ -50,9 +50,9 @@ body {
   flex: 0 0 auto;
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
   padding: 0 8px;
-  height: 56px;
+  height: 64px;
   background: #12172a;
   border-top: 1px solid #2a3a5c;
   color: #fff;
@@ -63,14 +63,14 @@ body {
 }
 
 .bar-btn {
-  min-width: 44px;
-  height: 44px;
-  padding: 0 10px;
+  min-width: 56px;
+  height: 54px;
+  padding: 0 12px;
   border: none;
   border-radius: 6px;
   background: transparent;
   color: rgba(255, 255, 255, 0.75);
-  font-size: 20px;
+  font-size: 28px;
   font-weight: bold;
   cursor: pointer;
 }
@@ -81,11 +81,11 @@ body {
 
 #btn-pause-log {
   color: #ff5252;
-  font-size: 16px;
+  font-size: 22px;
 }
 
 .bar-voltage {
-  font-size: 16px;
+  font-size: 20px;
   color: rgba(255, 255, 255, 0.75);
   padding: 0 8px;
 }
@@ -169,6 +169,13 @@ body {
   font-size: 13px;
   color: rgba(255, 255, 255, 0.7);
   margin-bottom: 10px;
+}
+
+#settings-content .settings-hint {
+  margin: -4px 0 10px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: rgba(255, 255, 255, 0.45);
 }
 
 #settings-content input {

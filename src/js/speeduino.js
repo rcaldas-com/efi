@@ -48,6 +48,29 @@ function crc32(bytes) {
   return (crc ^ 0xffffffff) >>> 0;
 }
 
+/** Consumo instantâneo em L/h, do mesmo jeito que o TunerStudio chega no
+ * dele (duty × vazão do bico × nº de bicos), descontando o tempo morto:
+ *   tempo útil do pulso = PW1 − injOpen × batCorrection  (corrections.cpp:
+ *                         inj_opentime_uS = injOpen × batCorrection; o PW1
+ *                         já vem com ele somado)
+ *   pulsos/min por bico = nSquirts × rpm / 2 (4 tempos) ou × rpm (2 tempos)
+ *   cc/min = bicos × vazão (cc/min) × tempo útil (min) × pulsos/min
+ * fuelFactor: correção calibrada contra o abastecimento (1 = sem correção).
+ * cfg: { injFlowCcMin, injOpenRaw, nInjectors, twoStroke, fuelFactor } — vazão vem das
+ * Configurações do app (a Speeduino não guarda; no TunerStudio fica no
+ * vehicle.properties). null se faltar algum dado. Bicos secundários
+ * (staging) não entram. */
+export function fuelFlowLph(d, cfg) {
+  if (!cfg.injFlowCcMin || cfg.injOpenRaw == null || !cfg.nInjectors) return null;
+  if (d.rpm == null || d.pw1Ms == null || !d.nSquirts) return null;
+  if (d.rpm === 0) return 0;
+  const openUs = cfg.injOpenRaw * (d.batCorrectionPct ?? 100);
+  const effUs = Math.max(0, d.pw1Ms * 1000 - openUs);
+  const pulsesPerMin = d.nSquirts * (cfg.twoStroke ? d.rpm : d.rpm / 2);
+  const ccPerMin = cfg.nInjectors * cfg.injFlowCcMin * (effUs / 60e6) * pulsesPerMin;
+  return ((ccPerMin * 60) / 1000) * (cfg.fuelFactor ?? 1);
+}
+
 export class SpeeduinoManager {
   constructor() {
     this.session = new SerialSession();
@@ -58,6 +81,15 @@ export class SpeeduinoManager {
     this.stoich = null;
     this.flexEnabled = null;
     this.fanMode = null;
+    this.injOpenRaw = null;
+    this.twoStroke = null;
+    this.nInjectors = null;
+    this.vssMode = null;
+    this.iacAlgorithm = null;
+    this.iacMaxSteps = null;
+    // Vazão do bico (cc/min) e correção do consumo — das Configurações do app.
+    this.injFlowCcMin = null;
+    this.fuelFactor = 1;
   }
 
   /** port: porta já autorizada (reconexão); sem ela, abre o seletor. */
@@ -116,6 +148,33 @@ export class SpeeduinoManager {
     const b70 = await this._readPageByte(1, 70);
     this.flexEnabled = b38 != null ? ((b38 >> 1) & 1) === 1 : null;
     this.fanMode = b70 != null ? (b70 >> 3) & 0x03 : null;
+
+    // Consumo (precisa de VSS ligado e da injeção) — página 1:
+    //   injOpen     = scalar, U08, 27, ×0.1 ms
+    //   twoStroke   = bits, U08, 36, [2:2]
+    //   nInjectors  = bits, U08, 37, [4:7]  (o índice já é a quantidade)
+    //   vssMode     = bits, U08, 102, [0:1] (0 = desligado)
+    const injOpen = await this._readPageByte(1, 27);
+    const b36 = await this._readPageByte(1, 36);
+    const b37 = await this._readPageByte(1, 37);
+    const b102 = await this._readPageByte(1, 102);
+    this.injOpenRaw = injOpen;
+    this.twoStroke = b36 != null ? ((b36 >> 2) & 1) === 1 : null;
+    this.nInjectors = b37 != null ? (b37 >> 4) & 0x0f : null;
+    this.vssMode = b102 != null ? b102 & 0x03 : null;
+
+    // Lenta: iacAlgorithm = bits, U08, 116, [0:2] na página 6 (0 = nenhuma,
+    // 1 = liga/desliga, 2/3/6 = PWM, 4/5/7 = passo). iacMaxSteps = U08, 154,
+    // ×3 na página 9: acima de 255 passos o canal idleLoad vem dividido por 2.
+    const b116 = await this._readPageByte(6, 116);
+    const maxSteps = await this._readPageByte(9, 154);
+    this.iacAlgorithm = b116 != null ? b116 & 0x07 : null;
+    this.iacMaxSteps = maxSteps != null ? maxSteps * 3 : null;
+  }
+
+  /** Lenta é por motor de passo (senão PWM, ou nenhuma/liga-desliga)? */
+  iacIsStepper() {
+    return [4, 5, 7].includes(this.iacAlgorithm);
   }
 
   /** Lê e decodifica o bloco de dados ao vivo inteiro (130 bytes). */
@@ -204,6 +263,14 @@ export class SpeeduinoManager {
     // status4 = U08, 110; fanStatus = bits [3:3]. fanDuty = U08, 123, ×0.5 (só no modo PWM).
     data.fanOn = (this._u8(block, 110) >> 3) & 0x01;
     data.fanDutyPct = this._u8(block, 123) * 0.5;
+    // batCorrection = U08, 8 (%) — corrige o tempo de abertura do bico pela tensão.
+    data.batCorrectionPct = this._u8(block, 8);
+    // status3 = U08, 84; nSquirts = bits [5:7] — pulsos por ciclo que o firmware está usando.
+    data.nSquirts = (this._u8(block, 84) >> 5) & 0x07;
+    // idleLoad = U08, 38: % no PWM, passos no motor de passo (×2 se o
+    // curso passa de 255 passos, mesma regra do .ini).
+    const idleRaw = this._u8(block, 38);
+    data.idleLoad = this.iacIsStepper() && this.iacMaxSteps > 255 ? idleRaw * 2 : idleRaw;
     data.pw1Ms = this._u16le(block, 76) * 0.001;
     data.pw2Ms = this._u16le(block, 78) * 0.001;
     data.dwellMs = this._u16le(block, 90) * 0.001;
@@ -216,6 +283,7 @@ export class SpeeduinoManager {
     // veCurr = scalar, U08, 102 — VE realmente usada no PW, não a leitura
     // crua da tabela (ve1Pct/ve2Pct).
     data.veCurr = this._u8(block, 102);
+    data.fuelLph = fuelFlowLph(data, this);
   }
 
   /** Monta o envelope, envia, acumula a resposta até saber (pelos 2
