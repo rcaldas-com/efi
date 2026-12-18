@@ -46,9 +46,15 @@ export class DeviceLink {
     return this.identity !== null;
   }
 
-  /** Conexão nova pelo botão (abre o seletor do navegador). */
-  async connectNew() {
-    await this._open(null);
+  /** Conexão nova pelo botão (abre o seletor do navegador; bluetooth: o
+   * dos aparelhos pareados). */
+  async connectNew(bluetooth = false) {
+    await this._open(null, bluetooth);
+  }
+
+  /** O dispositivo lembrado é Bluetooth? */
+  get bluetooth() {
+    return this.identity?.transport === 'bt';
   }
 
   /** Desconectar manual: esquece o dispositivo, não reconecta mais. */
@@ -93,7 +99,7 @@ export class DeviceLink {
             console.warn(`[${this.storageKey}] reconexão falhou:`, e);
           }
         } else {
-          this.onStatus('Aguardando o cabo USB…');
+          this.onStatus(this.bluetooth ? 'Aguardando o Bluetooth…' : 'Aguardando o cabo USB…');
         }
         await new Promise((r) => setTimeout(r, this.retryMs));
       }
@@ -102,18 +108,19 @@ export class DeviceLink {
     }
   }
 
-  async _open(port) {
+  async _open(port, bluetooth = false) {
     try {
-      await this.setup(port);
+      await this.setup(port, bluetooth);
     } catch (e) {
       await this.manager.disconnect().catch(() => {});
       throw e;
     }
     if (port === null) {
-      // Escolhido agora no seletor: guarda pra reabrir depois. Porta sem USB
-      // (Bluetooth no computador) não tem como ser achada de novo.
+      // Escolhido agora no seletor: guarda pra reabrir depois. Bluetooth
+      // guarda só o tipo (o navegador não dá o endereço do aparelho); porta
+      // serial sem USB nem Bluetooth não tem como ser achada de novo.
       const id = portIdentity(this.manager.session.port);
-      this._save(id.vendorId != null ? id : null);
+      this._save(id.transport === 'bt' || id.vendorId != null ? id : null);
     } else if (!this.wanted) {
       // Desconectaram manualmente enquanto a reconexão abria a porta.
       await this.manager.disconnect().catch(() => {});
@@ -131,8 +138,14 @@ export class DeviceLink {
   }
 
   _listen() {
-    const target = useWebUsb() ? navigator.usb : ('serial' in navigator ? navigator.serial : null);
-    if (!target) return;
+    // No Android os eventos do Bluetooth não chegam (limitação do sistema);
+    // lá a queda é percebida pelas leituras falhas (maxFailures).
+    const targets = [useWebUsb() ? navigator.usb : null, 'serial' in navigator ? navigator.serial : null]
+      .filter((t, i, all) => t && all.indexOf(t) === i);
+    for (const target of targets) this._listenOn(target);
+  }
+
+  _listenOn(target) {
     // Cabo solto: não espera o timeout das leituras.
     target.addEventListener('disconnect', (ev) => {
       const dev = ev.device || ev.target || ev.port;

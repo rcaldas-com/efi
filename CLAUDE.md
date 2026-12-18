@@ -46,6 +46,18 @@ O Chrome do Android tem WebSerial, mas só lista portas **Bluetooth**
   do chip; o CH340 é o próximo (ELM327 USB costuma ser CH340), quando houver
   hardware pra testar. Ao abrir, liga DTR+RTS como o WebSerial nativo — o
   Mega reseta nessa borda e o `speeduino.js` já espera o boot.
+- **Bluetooth (12/2026)**: botão próprio por dispositivo. Bluetooth Classic
+  SPP pelo WebSerial (`requestBluetoothPort`, UUID SPP em minúsculas),
+  no computador (Chrome 117+) e no Android (138+), onde a USB continua por
+  WebUSB. Serve o HC-05/HC-06 da Speeduino e ELM327 Bluetooth. Aparelho
+  pareado antes no sistema; a velocidade é a da UART do módulo (115200 pra
+  Speeduino). A identidade guardada é só `{transport:'bt'}` (o navegador
+  não dá o endereço), e a reconexão pega a porta Bluetooth autorizada. Sem
+  DTR não há reset do Mega, então não espera os 2s do boot. **Na placa
+  v0.4.4d o slot do HC-05 é a Serial0** (TXD→D0, RXD←D1 por divisor,
+  KEY/EN no D3): divide a serial com a USB, um ou outro. Há relato de
+  Chrome 155+ que deixou de listar portas Bluetooth em alguns celulares
+  — ainda não testado em aparelho.
 - **Log**: sem `showSaveFilePicker` no Android, o `.msl` vai pro
   armazenamento privado do site (OPFS), acrescentado a cada 5s (a aba pode
   morrer no meio), e é baixado ao parar. Os logs ficam listados em

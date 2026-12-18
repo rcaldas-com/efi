@@ -368,6 +368,20 @@ body {
 }
 
 /* Conexões: nome grande, status com bolinha, botão inteiro. */
+/* USB e Bluetooth lado a lado; sem Bluetooth no navegador, USB ocupa tudo. */
+.btn-pair {
+  display: flex;
+  gap: 10px;
+}
+
+.btn-pair[hidden] {
+  display: none;
+}
+
+.btn-pair .btn {
+  flex: 1 1 0;
+}
+
 .device + .device {
   margin-top: 18px;
   padding-top: 16px;

@@ -17,7 +17,7 @@ import { DashboardView } from './dashboard.js';
 import { AlertManager } from './alerts.js';
 import { MslLogger, listDeviceLogs, downloadDeviceLog, deleteDeviceLog } from './mslLogger.js';
 import { FuelTrip, calibratedFactor, CC_MIN_PER_LB_H } from './fuelTrip.js';
-import { serialAvailable } from './usbSerial.js';
+import { serialAvailable, bluetoothAvailable } from './usbSerial.js';
 import { DeviceLink } from './deviceLink.js';
 
 const POLL_INTERVAL_MS = 50; // igual ao Android — os PIDs/timeouts do ELM327 já controlam o ritmo real
@@ -36,9 +36,12 @@ const els = {
   btnToggleScreen: document.getElementById('btn-toggle-screen'),
 
   btnConnect: document.getElementById('btn-connect'),
+  btnConnectBt: document.getElementById('btn-connect-bt'),
+  btHint: document.getElementById('bt-hint'),
   btnDisconnect: document.getElementById('btn-disconnect'),
   status: document.getElementById('status'),
   btnConnectSpeeduino: document.getElementById('btn-connect-speeduino'),
+  btnConnectSpeeduinoBt: document.getElementById('btn-connect-speeduino-bt'),
   btnDisconnectSpeeduino: document.getElementById('btn-disconnect-speeduino'),
   statusSpeeduino: document.getElementById('status-speeduino'),
 
@@ -151,14 +154,20 @@ function renderAlerts(alerts) {
 // Botões seguem a intenção (lembrado ou conectado), não só a porta: durante
 // uma reconexão o Desconectar continua lá pra desistir dela.
 function updateConnectButtons() {
+  const bt = bluetoothAvailable();
   const elmOn = elmLink.up || elmLink.wanted;
-  els.btnConnect.hidden = elmOn;
+  els.btnConnect.parentElement.hidden = elmOn;
   els.btnConnect.disabled = false;
+  els.btnConnectBt.hidden = !bt;
+  els.btnConnectBt.disabled = false;
   els.btnDisconnect.hidden = !elmOn;
   const sdOn = speeduinoLink.up || speeduinoLink.wanted;
-  els.btnConnectSpeeduino.hidden = sdOn;
+  els.btnConnectSpeeduino.parentElement.hidden = sdOn;
   els.btnConnectSpeeduino.disabled = false;
+  els.btnConnectSpeeduinoBt.hidden = !bt;
+  els.btnConnectSpeeduinoBt.disabled = false;
   els.btnDisconnectSpeeduino.hidden = !sdOn;
+  els.btHint.hidden = !bt || (elmOn && sdOn);
 
   // Bolinhas: verde conectado, amarela reconectando, cinza desligado — no
   // menu e na barra (ECU sempre; OBD só se estiver em uso).
@@ -174,10 +183,10 @@ function updateConnectButtons() {
 const elmLink = new DeviceLink({
   storageKey: 'efi.device.elm327',
   manager: elm327,
-  setup: (port) => elm327.connect(port),
+  setup: (port, bluetooth) => elm327.connect(port, bluetooth),
   onStatus: setStatus,
   onUp: () => {
-    setStatus('Conectado');
+    setStatus(elm327.session.bluetooth ? 'Conectado (Bluetooth)' : 'Conectado');
     updateConnectButtons();
     startPolling();
     updateWakeLock();
@@ -189,16 +198,27 @@ const elmLink = new DeviceLink({
   },
 });
 
-async function connect() {
+async function connect(bluetooth = false) {
   els.btnConnect.disabled = true;
+  els.btnConnectBt.disabled = true;
   setStatus('Conectando…');
   try {
-    await elmLink.connectNew();
+    await elmLink.connectNew(bluetooth);
   } catch (e) {
     console.error(e);
-    setStatus('Falha ao conectar: ' + (e.message || e), 'error');
+    setStatus('Falha ao conectar: ' + connectError(e, bluetooth), 'error');
     els.btnConnect.disabled = false;
+    els.btnConnectBt.disabled = false;
   }
+}
+
+// Seletor cancelado ou vazio dá NotFoundError; no Bluetooth quase sempre é
+// aparelho não pareado (o seletor só mostra os pareados com porta serial).
+function connectError(e, bluetooth) {
+  if (bluetooth && e?.name === 'NotFoundError') {
+    return 'nenhum aparelho escolhido — pareie o módulo Bluetooth nas configurações do sistema e tente de novo';
+  }
+  return e?.message || String(e);
 }
 
 async function disconnect() {
@@ -305,8 +325,8 @@ const speeduinoLink = new DeviceLink({
   storageKey: 'efi.device.speeduino',
   manager: speeduino,
   maxFailures: SPEEDUINO_MAX_FAILURES,
-  setup: async (port) => {
-    await speeduino.connect(port);
+  setup: async (port, bluetooth) => {
+    await speeduino.connect(port, bluetooth);
     const ok = await speeduino.verifySignature();
     if (!ok) throw new Error('assinatura não confere — porta errada?');
     await speeduino.readStoich();
@@ -321,7 +341,7 @@ const speeduinoLink = new DeviceLink({
   },
   onStatus: setSpeeduinoStatus,
   onUp: () => {
-    setSpeeduinoStatus('Speeduino conectada');
+    setSpeeduinoStatus(speeduino.session.bluetooth ? 'Speeduino conectada (Bluetooth)' : 'Speeduino conectada');
     updateConnectButtons();
     startSpeeduinoPolling();
     updateWakeLock();
@@ -335,15 +355,17 @@ const speeduinoLink = new DeviceLink({
   },
 });
 
-async function connectSpeeduino() {
+async function connectSpeeduino(bluetooth = false) {
   els.btnConnectSpeeduino.disabled = true;
+  els.btnConnectSpeeduinoBt.disabled = true;
   setSpeeduinoStatus('Conectando…');
   try {
-    await speeduinoLink.connectNew();
+    await speeduinoLink.connectNew(bluetooth);
   } catch (e) {
     console.error(e);
-    setSpeeduinoStatus('Falha ao conectar: ' + (e.message || e), 'error');
+    setSpeeduinoStatus('Falha ao conectar: ' + connectError(e, bluetooth), 'error');
     els.btnConnectSpeeduino.disabled = false;
+    els.btnConnectSpeeduinoBt.disabled = false;
   }
 }
 
@@ -686,9 +708,11 @@ els.btnBarRec.addEventListener('click', () => {
 els.chipEcu.addEventListener('click', openSettings);
 els.chipObd.addEventListener('click', openSettings);
 
-els.btnConnect.addEventListener('click', connect);
+els.btnConnect.addEventListener('click', () => connect(false));
+els.btnConnectBt.addEventListener('click', () => connect(true));
 els.btnDisconnect.addEventListener('click', disconnect);
-els.btnConnectSpeeduino.addEventListener('click', connectSpeeduino);
+els.btnConnectSpeeduino.addEventListener('click', () => connectSpeeduino(false));
+els.btnConnectSpeeduinoBt.addEventListener('click', () => connectSpeeduino(true));
 els.btnDisconnectSpeeduino.addEventListener('click', disconnectSpeeduino);
 
 if (!serialAvailable()) {

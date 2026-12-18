@@ -19,7 +19,7 @@
 // A porta vem do WebSerial (computador) ou do WebUSB (celular Android, ver
 // usbSerial.js) — as duas têm readable/writable/setSignals/close, então
 // daqui pra baixo nada muda.
-import { requestUsbSerialPort, useWebUsb, serialAvailable } from './usbSerial.js';
+import { requestUsbSerialPort, requestBluetoothPort, isBluetoothPort, useWebUsb, serialAvailable } from './usbSerial.js';
 
 export class SerialSession {
   constructor() {
@@ -30,21 +30,29 @@ export class SerialSession {
     this._pumping = false;
     this._pumpAlive = false;
     this._waiters = [];
+    this.bluetooth = false;
   }
 
   /** Pede ao usuário pra escolher a porta (diálogo do Chrome) e abre com os
    * parâmetros informados. filters é opcional — lista de {usbVendorId,
    * usbProductId} pra restringir o que aparece no diálogo, mesmo papel do
    * device_filter.xml do app Android. port: porta já autorizada (reconexão,
-   * ver findGrantedPort) — aí não abre o seletor. */
-  async open(baudRate, filters, port = null) {
+   * ver findGrantedPort) — aí não abre o seletor. bluetooth: o seletor
+   * mostra os aparelhos Bluetooth pareados (SPP) em vez dos USB. */
+  async open(baudRate, filters, port = null, bluetooth = false) {
     if (!serialAvailable()) {
       throw new Error('Sem acesso a porta serial neste navegador — use o Chrome (ou Edge) em https ou http://localhost');
     }
-    const chosen = port || (useWebUsb()
-      ? await requestUsbSerialPort(filters)
-      : await navigator.serial.requestPort(filters ? { filters } : {}));
+    if (bluetooth && !('serial' in navigator)) {
+      throw new Error('Este navegador não tem Bluetooth serial — use o Chrome (138+ no Android)');
+    }
+    const chosen = port || (bluetooth
+      ? await requestBluetoothPort()
+      : useWebUsb()
+        ? await requestUsbSerialPort(filters)
+        : await navigator.serial.requestPort(filters ? { filters } : {}));
     await chosen.open({ baudRate, dataBits: 8, stopBits: 1, parity: 'none' });
+    this.bluetooth = isBluetoothPort(chosen);
     this.port = chosen;
     this.writer = this.port.writable.getWriter();
     this.reader = this.port.readable.getReader();

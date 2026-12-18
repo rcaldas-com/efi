@@ -68,7 +68,10 @@
             <span class="device-name">Speeduino</span>
             <span id="status-speeduino" class="status" data-state="off">Desconectada</span>
           </div>
-          <button id="btn-connect-speeduino" class="btn primary"><svg viewBox="0 0 24 24" class="ic"><path d="M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4"/></svg>Conectar</button>
+          <div class="btn-pair">
+            <button id="btn-connect-speeduino" class="btn primary"><svg viewBox="0 0 24 24" class="ic"><path d="M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4"/></svg>USB</button>
+            <button id="btn-connect-speeduino-bt" class="btn primary" hidden><svg viewBox="0 0 24 24" class="ic"><path d="M7 7l10 10-5 4V3l5 4L7 17"/></svg>Bluetooth</button>
+          </div>
           <button id="btn-disconnect-speeduino" class="btn danger-outline" hidden>Desconectar</button>
         </div>
         <div class="device">
@@ -76,9 +79,15 @@
             <span class="device-name">OBD2 (ELM327)</span>
             <span id="status" class="status" data-state="off">Desconectado</span>
           </div>
-          <button id="btn-connect" class="btn primary"><svg viewBox="0 0 24 24" class="ic"><path d="M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4"/></svg>Conectar</button>
+          <div class="btn-pair">
+            <button id="btn-connect" class="btn primary"><svg viewBox="0 0 24 24" class="ic"><path d="M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4"/></svg>USB</button>
+            <button id="btn-connect-bt" class="btn primary" hidden><svg viewBox="0 0 24 24" class="ic"><path d="M7 7l10 10-5 4V3l5 4L7 17"/></svg>Bluetooth</button>
+          </div>
           <button id="btn-disconnect" class="btn danger-outline" hidden>Desconectar</button>
         </div>
+        <p id="bt-hint" class="hint" hidden>Bluetooth: pareie o módulo (HC-05/HC-06) ou o ELM327 nas configurações
+          do celular ou do computador antes de conectar. Na Speeduino v0.4 o módulo fica na mesma serial da USB:
+          use um ou outro, não os dois ao mesmo tempo.</p>
       </section>
 
       <section class="card">

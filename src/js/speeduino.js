@@ -90,13 +90,16 @@ export class SpeeduinoManager {
     this.injFlowCcMin = null;
   }
 
-  /** port: porta já autorizada (reconexão); sem ela, abre o seletor. */
-  async connect(port = null) {
-    await this.session.open(BAUD_RATE, /* sem filtro USB específico — mesmo VID/PID de qualquer Arduino Mega2560 */ undefined, port);
+  /** port: porta já autorizada (reconexão); sem ela, abre o seletor
+   * (bluetooth: o dos aparelhos pareados). */
+  async connect(port = null, bluetooth = false) {
+    await this.session.open(BAUD_RATE, /* sem filtro USB específico — mesmo VID/PID de qualquer Arduino Mega2560 */ undefined, port, bluetooth);
     this.connected = true;
-    // Mega2560 reseta ao abrir a porta (DTR, mesmo comportamento do
-    // TunerStudio) — espera o firmware terminar de subir.
-    await this._sleep(2000);
+    // Mega2560 reseta ao abrir a porta USB (DTR, mesmo comportamento do
+    // TunerStudio) — espera o firmware terminar de subir. Pelo Bluetooth
+    // (HC-05 na Serial0, slot da v0.4) não há DTR nem reset: a ECU já está
+    // rodando, só um respiro pro link RFCOMM assentar.
+    await this._sleep(this.session.bluetooth ? 300 : 2000);
   }
 
   /** Manda 'Q' e confere a assinatura "speeduino 202501" — chamar antes de

@@ -39,6 +39,33 @@ export function serialAvailable() {
   return 'serial' in navigator || 'usb' in navigator;
 }
 
+// Bluetooth Classic SPP (HC-05/HC-06, ELM327 Bluetooth) pelo WebSerial:
+// Chrome 117+ no computador, 138+ no Android (lá é justamente o que o
+// WebSerial lista). O módulo precisa estar pareado antes, nas configurações
+// do sistema. A velocidade da UART é a configurada no módulo; o baudRate do
+// open() é ignorado no RFCOMM. UUID em minúsculas: maiúsculas fazem o
+// requestPort() lançar em algumas versões.
+export const SPP_UUID = '00001101-0000-1000-8000-00805f9b34fb';
+
+export function bluetoothAvailable() {
+  return 'serial' in navigator;
+}
+
+/** Porta do WebSerial que é Bluetooth (RFCOMM), não USB. */
+export function isBluetoothPort(port) {
+  if (!port || port instanceof UsbSerialPort) return false;
+  const info = port.getInfo?.() || {};
+  return info.bluetoothServiceClassId != null && info.usbVendorId == null;
+}
+
+/** Seletor só com dispositivos Bluetooth pareados que têm porta serial. */
+export async function requestBluetoothPort() {
+  return navigator.serial.requestPort({
+    filters: [{ bluetoothServiceClassId: SPP_UUID }],
+    allowedBluetoothServiceClassIds: [SPP_UUID],
+  });
+}
+
 /** Abre o seletor do navegador. filters no formato do WebSerial
  * ({usbVendorId, usbProductId}); sem filtro mostra todos os dispositivos. */
 export async function requestUsbSerialPort(filters) {
@@ -55,6 +82,10 @@ export async function requestUsbSerialPort(filters) {
 /** Identidade da porta pra guardar e achar de novo depois (recarga da aba,
  * cabo solto e religado) sem abrir o seletor. */
 export function portIdentity(port) {
+  // Bluetooth: o navegador não expõe o endereço do aparelho, então não dá
+  // pra distinguir dois módulos pareados; a reconexão pega a porta
+  // Bluetooth autorizada (na prática há uma só por app).
+  if (isBluetoothPort(port)) return { transport: 'bt' };
   if (port instanceof UsbSerialPort) {
     const d = port.device;
     return { vendorId: d.vendorId, productId: d.productId, serialNumber: d.serialNumber || null };
@@ -72,6 +103,11 @@ function sameIdentity(a, b) {
  * usuário) que bate com a identidade guardada, ou null. */
 export async function findGrantedPort(identity) {
   if (!identity) return null;
+  if (identity.transport === 'bt') {
+    if (!bluetoothAvailable()) return null;
+    const ports = await navigator.serial.getPorts();
+    return ports.find((p) => isBluetoothPort(p)) || null;
+  }
   if (useWebUsb()) {
     const devices = await navigator.usb.getDevices();
     const device = devices.find((d) => matchesIdentity(identity, d));
@@ -86,6 +122,7 @@ export async function findGrantedPort(identity) {
  * USBDevice ou a SerialPort, não a nossa porta). */
 export function matchesIdentity(identity, deviceOrPort) {
   if (!identity || !deviceOrPort) return false;
+  if (identity.transport === 'bt') return isBluetoothPort(deviceOrPort);
   if ('vendorId' in deviceOrPort) {
     return sameIdentity(identity, {
       vendorId: deviceOrPort.vendorId, productId: deviceOrPort.productId,
