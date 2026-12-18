@@ -115,6 +115,19 @@ O Chrome do Android tem WebSerial, mas só lista portas **Bluetooth**
   (gravação STK500v2 pelo navegador). Pensada para suporte remoto a
   clientes (o cliente liga o notebook na USB da Speeduino e abre o site);
   vai pra produção quando tiver login e backend publicado.
+- Seção **Bluetooth do slot** da tela de firmware (`btPanel.js` +
+  `btConfig.js`, sem depender do backend): com a ECU na USB, detecta o
+  HC-05/HC-06 da v0.4 e grava nome, PIN e 115200 através da própria
+  Speeduino — comando `'Y'` do patch `BT_AT_CONFIG` (formato em
+  `obd2/firmware/speeduino/speeduino/bt_at.h`, README do firmware patch 5).
+  O firmware faz uma troca AT por comando; detecção e sequência são daqui.
+  A resposta chega depois de lixo (o que foi pro módulo em outra velocidade
+  também sai pela USB): `sendCommandScan`/`findFrame` no `speeduino.js`
+  acham o quadro pelo CRC. HC-05: mini AT com KEY alto na velocidade atual,
+  `AT+RESET` com timeout 0 (o KEY cai antes do boot; KEY alto no boot = AT
+  completo a 38400, que tem recuperação). HC-06: linvor sem CR/LF ou clone
+  com CR/LF. Testes com módulos simulados em `test/btConfig.test.mjs`.
+  Ainda sem teste em bancada. Fora da imagem de produção junto com a tela.
 
 ## Ainda não portado
 

@@ -40,6 +40,22 @@ const CRC32_TABLE = (() => {
   return table;
 })();
 
+/** Primeiro quadro válido (tamanho[2] + payload + CRC32[4]) em bytes que
+ * podem ter lixo antes; {payload, end} ou null. Usado pelo sendCommandScan. */
+export function findFrame(bytes, maxPayload = MAX_RESPONSE_SIZE) {
+  for (let i = 0; i + 6 < bytes.length; i++) {
+    const len = (bytes[i] << 8) | bytes[i + 1];
+    if (len < 1 || len > maxPayload) continue;
+    const end = i + 2 + len + 4;
+    if (end > bytes.length) continue;
+    const payload = bytes.slice(i + 2, i + 2 + len);
+    const c = end - 4;
+    const expected = ((bytes[c] << 24) | (bytes[c + 1] << 16) | (bytes[c + 2] << 8) | bytes[c + 3]) >>> 0;
+    if ((crc32(payload) >>> 0) === expected) return { payload, end };
+  }
+  return null;
+}
+
 function crc32(bytes) {
   let crc = 0xffffffff;
   for (let i = 0; i < bytes.length; i++) {
@@ -327,6 +343,28 @@ export class SpeeduinoManager {
       return null;
     }
     return responsePayload;
+  }
+
+  /** Igual ao _sendCommand, mas acha o quadro da resposta no meio de lixo:
+   * no comando 'Y' (BT_AT_CONFIG, btConfig.js) a Serial0 passa um tempo na
+   * velocidade do módulo Bluetooth e o que vai pra ele chega aqui pela USB
+   * antes da resposta de verdade. Só o CRC32 separa lixo de quadro.
+   * timeoutMs: quanto o firmware pode demorar (espera + resposta do módulo). */
+  async sendCommandScan(payload, timeoutMs) {
+    this.session.clearBytes();
+    await this.session.write(this._wrapRequest(payload));
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      const bytes = this.session.peekBytes(this.session.byteLength());
+      const frame = findFrame(bytes);
+      if (frame) {
+        this.session.takeBytes(frame.end);
+        return frame.payload;
+      }
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) return null;
+      await this.session.waitForBytes(bytes.length + 1, Math.min(remaining, 200));
+    }
   }
 
   _wrapRequest(payload) {

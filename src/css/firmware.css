@@ -150,6 +150,10 @@ fieldset label { display: flex; gap: 8px; align-items: flex-start; margin: 6px 0
 .barra { flex: 1; height: 10px; background: #0b1020; border-radius: 5px; overflow: hidden; }
 #grv-barra { height: 100%; width: 0; background: var(--azul); transition: width 0.1s; }
 #grv-log { max-height: 180px; margin-top: 8px; }
+.botoes-bt { display: flex; gap: 8px; flex-wrap: wrap; }
+#bt-info:empty { display: none; }
+#bt-form { margin: 8px 0; max-width: 640px; }
+#bt-log { max-height: 260px; margin-top: 8px; }
 #grv-log:empty { display: none; }
 .info-build { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; }
 .info-build dt { color: var(--fraco); }

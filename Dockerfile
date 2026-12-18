@@ -12,5 +12,7 @@ COPY src /usr/share/nginx/html
 RUN rm -f /usr/share/nginx/html/firmware.html \
           /usr/share/nginx/html/js/firmware.js \
           /usr/share/nginx/html/js/stk500v2.js \
+          /usr/share/nginx/html/js/btPanel.js \
+          /usr/share/nginx/html/js/btConfig.js \
           /usr/share/nginx/html/css/firmware.css
 EXPOSE 80
