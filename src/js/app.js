@@ -17,6 +17,7 @@ import { DashboardView } from './dashboard.js';
 import { AlertManager } from './alerts.js';
 import { MslLogger, listDeviceLogs, downloadDeviceLog, deleteDeviceLog } from './mslLogger.js';
 import { serialAvailable } from './usbSerial.js';
+import { DeviceLink } from './deviceLink.js';
 
 const POLL_INTERVAL_MS = 50; // igual ao Android — os PIDs/timeouts do ELM327 já controlam o ritmo real
 const ALERT_CHECK_INTERVAL_MS = 3000; // cadência lenta de voltagem/água na tela de lambda
@@ -60,7 +61,8 @@ const dashboard = new DashboardView(els.dashboardCanvas);
 const alertManager = new AlertManager();
 const mslLogger = new MslLogger();
 
-let screen = 'lambda'; // 'lambda' | 'dashboard'
+// Volta na tela em que estava (o Android recarrega a aba em segundo plano).
+let screen = localStorage.getItem('efi.screen') === 'dashboard' ? 'dashboard' : 'lambda';
 let polling = false;
 let pollTimer = null;
 let lastAlertCheckTime = 0;
@@ -94,16 +96,42 @@ function renderAlerts(alerts) {
 
 // ---- ELM327 ----
 
+// Botões seguem a intenção (lembrado ou conectado), não só a porta: durante
+// uma reconexão o Desconectar continua lá pra desistir dela.
+function updateConnectButtons() {
+  const elmOn = elmLink.up || elmLink.wanted;
+  els.btnConnect.hidden = elmOn;
+  els.btnConnect.disabled = false;
+  els.btnDisconnect.hidden = !elmOn;
+  const sdOn = speeduinoLink.up || speeduinoLink.wanted;
+  els.btnConnectSpeeduino.hidden = sdOn;
+  els.btnConnectSpeeduino.disabled = false;
+  els.btnDisconnectSpeeduino.hidden = !sdOn;
+}
+
+const elmLink = new DeviceLink({
+  storageKey: 'efi.device.elm327',
+  manager: elm327,
+  setup: (port) => elm327.connect(port),
+  onStatus: setStatus,
+  onUp: () => {
+    setStatus('Conectado');
+    updateConnectButtons();
+    startPolling();
+    updateWakeLock();
+  },
+  onDown: () => {
+    stopPolling();
+    updateConnectButtons();
+    updateWakeLock();
+  },
+});
+
 async function connect() {
   els.btnConnect.disabled = true;
   setStatus('Conectando…');
   try {
-    await elm327.connect();
-    setStatus('Conectado');
-    els.btnConnect.hidden = true;
-    els.btnDisconnect.hidden = false;
-    startPolling();
-    updateWakeLock();
+    await elmLink.connectNew();
   } catch (e) {
     console.error(e);
     setStatus('Falha ao conectar: ' + (e.message || e));
@@ -112,14 +140,11 @@ async function connect() {
 }
 
 async function disconnect() {
-  stopPolling();
-  await elm327.disconnect();
+  await elmLink.disconnect();
   chart.clearData();
   dashboard.clearData();
   setStatus('Desconectado');
-  els.btnConnect.hidden = false;
-  els.btnConnect.disabled = false;
-  els.btnDisconnect.hidden = true;
+  updateConnectButtons();
   updateWakeLock();
 }
 
@@ -137,7 +162,19 @@ function stopPolling() {
 
 async function pollLoop() {
   if (!polling || !elm327.isConnected()) return;
+  if (!elm327.session.isReading()) { elmLink.check(); return; }
+  // Exceção solta aqui matava o loop em silêncio (tela parada, porta "aberta").
+  try {
+    await pollOnce();
+  } catch (e) {
+    console.warn('[ELM327] poll:', e);
+  }
+  if (polling) {
+    pollTimer = setTimeout(pollLoop, POLL_INTERVAL_MS);
+  }
+}
 
+async function pollOnce() {
   // Gravando, o ELM327 fica dedicado a lambda banco 1/2 o tempo todo, não
   // importa a tela — é a única fonte que existe (as sondas estão na
   // injeção original, não na Speeduino) e o log precisa disso ao vivo.
@@ -164,10 +201,6 @@ async function pollLoop() {
     if (data.batteryVoltage != null) setBatteryVoltage(data.batteryVoltage);
     dashboard.updateData(data);
     renderAlerts(alertManager.evaluate(data.batteryVoltage, data.coolantTemp));
-  }
-
-  if (polling) {
-    pollTimer = setTimeout(pollLoop, POLL_INTERVAL_MS);
   }
 }
 
@@ -202,36 +235,56 @@ async function pollSlowAlerts() {
 
 // ---- Speeduino ----
 
+// ~8 leituras falhas seguidas (500ms de timeout cada) ≈ 4s sem resposta =
+// conexão morta. Motor desligado não conta: a placa vive da USB e responde.
+const SPEEDUINO_MAX_FAILURES = 8;
+
+const speeduinoLink = new DeviceLink({
+  storageKey: 'efi.device.speeduino',
+  manager: speeduino,
+  maxFailures: SPEEDUINO_MAX_FAILURES,
+  setup: async (port) => {
+    await speeduino.connect(port);
+    const ok = await speeduino.verifySignature();
+    if (!ok) throw new Error('assinatura não confere — porta errada?');
+    await speeduino.readStoich();
+    await speeduino.readConfig();
+    dashboard.setSpeeduinoConfig({ flexEnabled: speeduino.flexEnabled, fanMode: speeduino.fanMode });
+  },
+  onStatus: setSpeeduinoStatus,
+  onUp: () => {
+    setSpeeduinoStatus('Speeduino conectada');
+    updateConnectButtons();
+    startSpeeduinoPolling();
+    updateWakeLock();
+    resumeLogAfterReload();
+  },
+  onDown: () => {
+    stopSpeeduinoPolling();
+    dashboard.setSpeeduinoStale(true);
+    updateConnectButtons();
+    updateWakeLock();
+  },
+});
+
 async function connectSpeeduino() {
   els.btnConnectSpeeduino.disabled = true;
   setSpeeduinoStatus('Conectando…');
   try {
-    await speeduino.connect();
-    const ok = await speeduino.verifySignature();
-    if (!ok) throw new Error('assinatura não confere — porta errada?');
-    await speeduino.readStoich();
-    setSpeeduinoStatus('Speeduino conectada');
-    els.btnConnectSpeeduino.hidden = true;
-    els.btnDisconnectSpeeduino.hidden = false;
-    startSpeeduinoPolling();
-    updateWakeLock();
+    await speeduinoLink.connectNew();
   } catch (e) {
     console.error(e);
     setSpeeduinoStatus('Falha ao conectar: ' + (e.message || e));
-    await speeduino.disconnect();
     els.btnConnectSpeeduino.disabled = false;
   }
 }
 
 async function disconnectSpeeduino() {
-  stopSpeeduinoPolling();
-  await speeduino.disconnect();
+  await speeduinoLink.disconnect();
   lastSpeeduinoData = null;
   dashboard.clearSpeeduinoData();
   setSpeeduinoStatus('Speeduino desconectada');
-  els.btnConnectSpeeduino.hidden = false;
-  els.btnConnectSpeeduino.disabled = false;
-  els.btnDisconnectSpeeduino.hidden = true;
+  updateConnectButtons();
   updateWakeLock();
 }
 
@@ -251,11 +304,29 @@ function stopSpeeduinoPolling() {
  * continuamente mesmo com o gráfico de lambda em primeiro plano. */
 async function speeduinoPollLoop() {
   if (!speeduinoPolling || !speeduino.isConnected()) return;
+  if (!speeduino.session.isReading()) { speeduinoLink.check(); return; }
 
-  const data = await speeduino.readOutputChannels();
-  mslLogger.updateSpeeduino(data);
-  lastSpeeduinoData = data;
-  dashboard.updateSpeeduinoData(data);
+  try {
+    const data = await speeduino.readOutputChannels();
+    // Leitura falha volta só com timestamp: não pode sobrescrever o último
+    // dado bom (o log gravava linhas só com Time, o painel piscava vazio).
+    const ok = data.rpm != null;
+    speeduinoLink.reportRead(ok);
+    if (ok) {
+      mslLogger.updateSpeeduino(data);
+      lastSpeeduinoData = data;
+      dashboard.updateSpeeduinoData(data);
+      // Sem OBD2 o pollLoop do ELM327 nem roda: gráfico de lambda, tensão na
+      // barra e alertas saem da Speeduino.
+      if (!elm327.isConnected()) {
+        if (screen === 'lambda') chart.addData(data.lambda ?? null, null);
+        if (data.batteryV != null) setBatteryVoltage(data.batteryV);
+        renderAlerts(alertManager.evaluate(data.batteryV ?? null, data.coolantC ?? null));
+      }
+    }
+  } catch (e) {
+    console.warn('[SPEEDUINO] poll:', e);
+  }
 
   if (speeduinoPolling) {
     speeduinoPollTimer = setTimeout(speeduinoPollLoop, POLL_INTERVAL_MS);
@@ -275,6 +346,7 @@ function applyScreen() {
 
 function toggleScreen() {
   screen = screen === 'lambda' ? 'dashboard' : 'lambda';
+  localStorage.setItem('efi.screen', screen);
   applyScreen();
 }
 
@@ -325,9 +397,23 @@ function updateLogUI() {
   els.btnPauseLog.style.color = paused ? '#81c784' : '#ff5252';
 }
 
+// Log gravando quando a aba morreu: no celular (sem diálogo de arquivo, não
+// precisa de toque) começa outro sozinho assim que a Speeduino volta. O
+// pedaço anterior fica na lista de logs do aparelho.
+const LOG_ACTIVE_KEY = 'efi.logActive';
+
+function resumeLogAfterReload() {
+  if (mslLogger.isRecording() || MslLogger.savesToChosenFile()) return;
+  if (localStorage.getItem(LOG_ACTIVE_KEY) !== '1') return;
+  startLog().then(() => {
+    if (mslLogger.isRecording()) els.logStatus.textContent = 'Log retomado num arquivo novo (o anterior está na lista abaixo)';
+  });
+}
+
 async function startLog() {
   try {
     await mslLogger.start();
+    localStorage.setItem(LOG_ACTIVE_KEY, '1');
     updateLogUI();
     updateWakeLock();
   } catch (e) {
@@ -340,6 +426,7 @@ async function startLog() {
 }
 
 async function stopLog() {
+  localStorage.removeItem(LOG_ACTIVE_KEY);
   await mslLogger.stop();
   updateLogUI();
   updateWakeLock();
@@ -404,7 +491,9 @@ renderDeviceLogs();
 let wakeLock = null;
 
 async function updateWakeLock() {
-  const wanted = elm327.isConnected() || speeduino.isConnected() || mslLogger.isRecording();
+  // Conta também quem está reconectando: a tela apagar no meio piora tudo.
+  const wanted = elmLink.up || elmLink.wanted || speeduinoLink.up || speeduinoLink.wanted ||
+    mslLogger.isRecording();
   if (!('wakeLock' in navigator)) return;
   if (wanted && !wakeLock && document.visibilityState === 'visible') {
     try {
@@ -419,7 +508,24 @@ async function updateWakeLock() {
   }
 }
 
-document.addEventListener('visibilitychange', updateWakeLock);
+// Saindo da frente: grava já o log pendente (a aba pode morrer lá atrás).
+// Voltando: se a leitura morreu enquanto estava atrás, reconecta.
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') {
+    mslLogger.flush();
+  } else {
+    speeduinoLink.check();
+    elmLink.check();
+  }
+  updateWakeLock();
+});
+
+// Dispositivos lembrados: reabre sem seletor (recarga da aba, app reaberto).
+if (serialAvailable()) {
+  updateConnectButtons();
+  speeduinoLink.restore();
+  elmLink.restore();
+}
 
 // ---- Firmware ----
 // A tela de firmware depende do backend local (/api/fw) e não vai pra

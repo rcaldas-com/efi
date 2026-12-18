@@ -56,10 +56,13 @@ export class SpeeduinoManager {
     // vivo, é config; lida uma vez por conexão (readStoich) e reaproveitada
     // em todo readOutputChannels() daí em diante.
     this.stoich = null;
+    this.flexEnabled = null;
+    this.fanMode = null;
   }
 
-  async connect() {
-    await this.session.open(BAUD_RATE, /* sem filtro USB específico — mesmo VID/PID de qualquer Arduino Mega2560 */ undefined);
+  /** port: porta já autorizada (reconexão); sem ela, abre o seletor. */
+  async connect(port = null) {
+    await this.session.open(BAUD_RATE, /* sem filtro USB específico — mesmo VID/PID de qualquer Arduino Mega2560 */ undefined, port);
     this.connected = true;
     // Mega2560 reseta ao abrir a porta (DTR, mesmo comportamento do
     // TunerStudio) — espera o firmware terminar de subir.
@@ -103,6 +106,18 @@ export class SpeeduinoManager {
     this.stoich = raw != null ? raw * 0.1 : null;
   }
 
+  /** O que está habilitado na tune, pro painel não mostrar o que não existe
+   * neste carro. Página 1 (configPage2 no firmware), conferido contra o .ini:
+   *   flexEnabled = bits, U08, 38, [1:1]
+   *   fanEnable   = bits, U08, 70, [3:4]  (0 = desligado, 1 = liga/desliga, 2 = PWM)
+   * null = não deu pra ler (aí o painel mostra tudo, como antes). */
+  async readConfig() {
+    const b38 = await this._readPageByte(1, 38);
+    const b70 = await this._readPageByte(1, 70);
+    this.flexEnabled = b38 != null ? ((b38 >> 1) & 1) === 1 : null;
+    this.fanMode = b70 != null ? (b70 >> 3) & 0x03 : null;
+  }
+
   /** Lê e decodifica o bloco de dados ao vivo inteiro (130 bytes). */
   async readOutputChannels() {
     const data = { timestamp: Date.now() };
@@ -115,7 +130,13 @@ export class SpeeduinoManager {
       0, 0, // offset = 0, little-endian
       OCH_BLOCK_SIZE & 0xff, (OCH_BLOCK_SIZE >> 8) & 0xff, // length, little-endian
     ]);
-    const response = await this._sendCommand(payload);
+    let response = null;
+    try {
+      response = await this._sendCommand(payload);
+    } catch (e) {
+      // escrita falhou (porta caiu) — mesma coisa que timeout pra quem chama
+      console.warn('[SPEEDUINO] leitura falhou:', e);
+    }
     if (!response || response.length < 1 + OCH_BLOCK_SIZE || response[0] !== SERIAL_RC_OK) {
       return data;
     }
@@ -167,6 +188,9 @@ export class SpeeduinoManager {
     data.ve2Pct = this._u8(block, 20);
     data.afrTarget = this._u8(block, 21) * 0.1;
     data.lambdaTarget = this.stoich != null ? data.afrTarget / this.stoich : null;
+    // Sonda da própria Speeduino (O2 primária) em lambda, como o TunerStudio
+    // mostra: AFR / stoich. 0 = sem leitura.
+    data.lambda = this.stoich && data.afrNative > 0 ? data.afrNative / this.stoich : null;
     // TPSdot = scalar, S16, 22.
     data.tpsDot = this._s16le(block, 22);
     data.advanceDeg = this._s8(block, 24);
@@ -175,6 +199,11 @@ export class SpeeduinoManager {
     data.rpmDot = this._s16le(block, 33);
     data.ethanolPct = this._u8(block, 35);
     data.baroKpa = this._u8(block, 41);
+    // vss = scalar, U16, 104, "km/h" (0 se o carro não tem VSS configurado).
+    data.vssKmh = this._u16le(block, 104);
+    // status4 = U08, 110; fanStatus = bits [3:3]. fanDuty = U08, 123, ×0.5 (só no modo PWM).
+    data.fanOn = (this._u8(block, 110) >> 3) & 0x01;
+    data.fanDutyPct = this._u8(block, 123) * 0.5;
     data.pw1Ms = this._u16le(block, 76) * 0.001;
     data.pw2Ms = this._u16le(block, 78) * 0.001;
     data.dwellMs = this._u16le(block, 90) * 0.001;

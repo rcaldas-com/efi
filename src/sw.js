@@ -22,6 +22,7 @@ const SHELL = [
   'js/app.js',
   'js/alerts.js',
   'js/dashboard.js',
+  'js/deviceLink.js',
   'js/elm327.js',
   'js/lambdaChart.js',
   'js/mslLogger.js',

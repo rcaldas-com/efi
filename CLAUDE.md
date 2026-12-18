@@ -62,6 +62,12 @@ O Chrome do Android tem WebSerial, mas só lista portas **Bluetooth**
   de repetir `reader.read()` a cada timeout (uma leitura abandonada roubaria
   o próximo pedaço de dado — o WebSerial não tem `read(buf, timeoutMs)`).
   Serve o texto do ELM327 (`readUntil`) e o binário da Speeduino.
+- `deviceLink.js` — mantém cada conexão viva sozinha: guarda o dispositivo
+  escolhido (localStorage) e reabre o mesmo sem seletor
+  (`getDevices`/`getPorts`) ao recarregar a aba, ao voltar pro app com a
+  leitura morta, após ~4s de leituras falhas ou quando o cabo volta. Só o
+  Desconectar manual esquece. Log ativo quando a aba morreu recomeça num
+  arquivo novo ao reconectar (celular).
 - `elm327.js` / `speeduino.js` — porte de `Elm327Manager`/`SpeeduinoManager`,
   mesmos PIDs, offsets, escalas e CRC32.
 - `dashboard.js` — porte de `DashboardView` em Canvas 2D.

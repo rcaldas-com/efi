@@ -52,6 +52,49 @@ export async function requestUsbSerialPort(filters) {
   return new UsbSerialPort(device);
 }
 
+/** Identidade da porta pra guardar e achar de novo depois (recarga da aba,
+ * cabo solto e religado) sem abrir o seletor. */
+export function portIdentity(port) {
+  if (port instanceof UsbSerialPort) {
+    const d = port.device;
+    return { vendorId: d.vendorId, productId: d.productId, serialNumber: d.serialNumber || null };
+  }
+  const info = port?.getInfo?.() || {};
+  return { vendorId: info.usbVendorId ?? null, productId: info.usbProductId ?? null, serialNumber: null };
+}
+
+function sameIdentity(a, b) {
+  if (!a || !b || a.vendorId !== b.vendorId || a.productId !== b.productId) return false;
+  return !a.serialNumber || !b.serialNumber || a.serialNumber === b.serialNumber;
+}
+
+/** Porta já autorizada antes (getDevices/getPorts não precisam de toque do
+ * usuário) que bate com a identidade guardada, ou null. */
+export async function findGrantedPort(identity) {
+  if (!identity) return null;
+  if (useWebUsb()) {
+    const devices = await navigator.usb.getDevices();
+    const device = devices.find((d) => matchesIdentity(identity, d));
+    return device ? new UsbSerialPort(device) : null;
+  }
+  if (!('serial' in navigator)) return null;
+  const ports = await navigator.serial.getPorts();
+  return ports.find((p) => sameIdentity(identity, portIdentity(p))) || null;
+}
+
+/** Mesmo dispositivo? (eventos connect/disconnect do navegador trazem o
+ * USBDevice ou a SerialPort, não a nossa porta). */
+export function matchesIdentity(identity, deviceOrPort) {
+  if (!identity || !deviceOrPort) return false;
+  if ('vendorId' in deviceOrPort) {
+    return sameIdentity(identity, {
+      vendorId: deviceOrPort.vendorId, productId: deviceOrPort.productId,
+      serialNumber: deviceOrPort.serialNumber || null,
+    });
+  }
+  return sameIdentity(identity, portIdentity(deviceOrPort));
+}
+
 export class UsbSerialPort {
   constructor(device) {
     this.device = device;
@@ -71,6 +114,10 @@ export class UsbSerialPort {
 
   async open({ baudRate, dataBits = 8, stopBits = 1, parity = 'none' }) {
     const d = this.device;
+    // Reabrir o mesmo objeto (reconexão) tem de começar do zero.
+    this._control = this._data = this._in = this._out = null;
+    this._closing = false;
+    if (d.opened) await d.close().catch(() => {});
     await d.open();
     if (d.configuration === null) await d.selectConfiguration(1);
 

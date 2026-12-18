@@ -1,25 +1,24 @@
 // Dashboard estilo painel automotivo — cada sinal desenhado de um jeito que
 // combina com a natureza dele, não uma grade uniforme de gauges idênticos:
 //
-//   - RPM: conta-giros central, grande, com ponteiro e zonas coloridas (é o
-//     instrumento "principal" de um painel de carro de verdade), mais o
-//     valor em dígitos (não só o analógico). Velocidade em dígitos maiores
-//     no centro dele, como um painel híbrido moderno.
-//   - Água/Ar admissão: gauges em formato de cúpula, maiores e mais altas
-//     nas pontas da faixa de baixo (são as duas que importam de verdade
-//     pro motor). O conta-giros é dimensionado pela altura, não a
-//     largura — numa tela estreita ele cresce por baixo delas de
-//     propósito, sem vão vazio desperdiçado.
-//   - Ponto/Baro/Flex: não são "coisa de ponteiro" no dia a dia (consulta
-//     ocasional, não algo pra reagir rápido) — viram só um número grande
-//     colorido, menores, no meio da mesma faixa de baixo.
-//   - MAP/TPS: os dois andam quase juntos (carga do motor), lado a lado,
-//     como duas barras verticais que enchem de baixo pra cima, tipo
-//     nível de bateria/combustível.
+//   - RPM: conta-giros grande, com ponteiro e zonas coloridas, mais o valor
+//     em dígitos. Velocidade em dígitos maiores no centro dele, e o lambda
+//     atual (com o alvo) no vão de baixo do mostrador — é o número que se
+//     acompanha acertando a tune.
+//   - Água/Ar admissão: cúpulas grandes no meio (são as duas que importam
+//     pra não fundir o motor), ladeadas por MAP e TPS.
+//   - MAP/TPS: os dois andam quase juntos (carga do motor) — barras
+//     verticais curtas e largas que enchem de baixo pra cima.
+//   - Ponto/Flex/Baro/Ventoinha: mesma tipografia das cúpulas (valor,
+//     unidade, rótulo), sem o arco — consulta ocasional, não algo pra reagir
+//     em cima. Flex e ventoinha só aparecem se estiverem habilitados na tune.
 //
-// RPM/água/ar/velocidade vêm do ELM327; ponto/MAP/baro/flex/TPS vêm da
-// Speeduino — duas fontes independentes, atualizadas por updateData()/
-// updateSpeeduinoData() separados, exatamente como no Android.
+// Celular em pé: conta-giros em cima na largura toda, as duas faixas
+// embaixo. Deitado: conta-giros à esquerda, faixas à direita.
+//
+// RPM/água/ar/velocidade vêm do ELM327 quando ele está ligado; sem ele, da
+// Speeduino. O resto só existe na Speeduino — duas fontes independentes,
+// atualizadas por updateData()/updateSpeeduinoData() separados.
 
 const COLOR_BG = '#16213E';
 const COLOR_GAUGE_BG = '#1E2A4A';
@@ -28,13 +27,22 @@ const COLOR_GREEN = '#4CAF50';
 const COLOR_YELLOW = '#FFC107';
 const COLOR_RED = '#F44336';
 const COLOR_BLUE = '#2196F3';
+const COLOR_CYAN = '#4DD0E1';
 const COLOR_TEXT = '#EEEEEE';
-const COLOR_LABEL = 'rgba(255,255,255,0.53)';
-const COLOR_UNIT = 'rgba(255,255,255,0.4)';
+const COLOR_LABEL = 'rgba(255,255,255,0.6)';
+const COLOR_UNIT = 'rgba(255,255,255,0.45)';
+const COLOR_STALE = 'rgba(255,255,255,0.3)';
 
 const RPM_MAX = 7000;
 const RPM_YELLOW = 4000;
 const RPM_RED = 5500;
+
+// Geometria do conta-giros em múltiplos de r (pro layout caber sem cortar):
+// aro com espessura vai até 1.065r pra cada lado e pra cima; embaixo, a
+// linha do alvo de lambda fica em ~0.9r.
+const TACH_HALF_W = 1.07;
+const TACH_TOP = 1.07;
+const TACH_H = TACH_TOP + 0.92;
 
 function rpmColor(rpm) {
   if (rpm == null) return COLOR_GREEN;
@@ -70,6 +78,15 @@ function intakeAirColor(t) {
   if (t > 20) return COLOR_GREEN;
   return COLOR_BLUE;
 }
+// Lambda pela distância do alvo da tune: até 3% verde, até 8% amarelo,
+// além disso vermelho. Sem alvo (stoich não lido), cor neutra.
+export function lambdaColor(lambda, target) {
+  if (lambda == null || !target) return COLOR_TEXT;
+  const dev = Math.abs(lambda / target - 1);
+  if (dev <= 0.03) return COLOR_GREEN;
+  if (dev <= 0.08) return COLOR_YELLOW;
+  return COLOR_RED;
+}
 
 function polar(cx, cy, r, deg) {
   const rad = (deg * Math.PI) / 180;
@@ -77,6 +94,9 @@ function polar(cx, cy, r, deg) {
 }
 function clamp01(v) {
   return Math.max(0, Math.min(1, v));
+}
+function fmt(v, digits = 0) {
+  return v != null ? v.toFixed(digits) : '—';
 }
 
 export class DashboardView {
@@ -94,6 +114,22 @@ export class DashboardView {
     this.speeduinoBaro = null;
     this.speeduinoFlexPct = null;
     this.speeduinoTps = null;
+    this.speeduinoLambda = null;
+    this.speeduinoLambdaTarget = null;
+    this.speeduinoFanOn = null;
+    this.speeduinoFanDuty = null;
+    // A Speeduino também manda RPM/água/ar/velocidade. Com OBD2 ligado vale
+    // o OBD2 (como no Android); sem ele (carro só com Speeduino, Omega 2.2)
+    // os gauges mostram o da Speeduino em vez de ficar em "—".
+    this.speeduinoRpm = null;
+    this.speeduinoCoolant = null;
+    this.speeduinoIat = null;
+    this.speeduinoSpeed = null;
+    // Conexão caiu e está reconectando: os últimos valores ficam, apagados.
+    this.speeduinoStale = false;
+    // Config da tune (null = desconhecido → mostra).
+    this.flexEnabled = null;
+    this.fanMode = null;
 
     this._resize();
     this._resizeObserver = new ResizeObserver(() => this._resize());
@@ -128,8 +164,34 @@ export class DashboardView {
     this.speeduinoBaro = data.baroKpa ?? null;
     this.speeduinoFlexPct = data.ethanolPct ?? null;
     this.speeduinoTps = data.tpsPct ?? null;
+    this.speeduinoLambda = data.lambda ?? null;
+    this.speeduinoLambdaTarget = data.lambdaTarget ?? null;
+    this.speeduinoFanOn = data.fanOn ?? null;
+    this.speeduinoFanDuty = data.fanDutyPct ?? null;
+    this.speeduinoRpm = data.rpm ?? null;
+    this.speeduinoCoolant = data.coolantC ?? null;
+    this.speeduinoIat = data.iatC ?? null;
+    this.speeduinoSpeed = data.vssKmh ?? null;
+    this.speeduinoStale = false;
     this._draw();
   }
+
+  /** O que a tune tem habilitado (lido uma vez por conexão). */
+  setSpeeduinoConfig({ flexEnabled, fanMode }) {
+    this.flexEnabled = flexEnabled ?? null;
+    this.fanMode = fanMode ?? null;
+    this._draw();
+  }
+
+  setSpeeduinoStale(stale) {
+    this.speeduinoStale = stale;
+    this._draw();
+  }
+
+  get shownRpm() { return this.rpm ?? this.speeduinoRpm; }
+  get shownCoolant() { return this.coolantTemp ?? this.speeduinoCoolant; }
+  get shownIat() { return this.intakeAirTemp ?? this.speeduinoIat; }
+  get shownSpeed() { return this.speed ?? this.speeduinoSpeed; }
 
   clearData() {
     this.rpm = this.coolantTemp = this.intakeAirTemp = this.speed = this.batteryVoltage = null;
@@ -137,11 +199,21 @@ export class DashboardView {
   }
 
   /** Chamado quando a Speeduino desconecta — os gauges dela voltam a
-   * mostrar "--", os outros (OBD2) continuam como estavam. */
+   * mostrar "—", os outros (OBD2) continuam como estavam. */
   clearSpeeduinoData() {
     this.speeduinoAdvance = this.speeduinoMap = this.speeduinoBaro = null;
     this.speeduinoFlexPct = this.speeduinoTps = null;
+    this.speeduinoLambda = this.speeduinoLambdaTarget = null;
+    this.speeduinoFanOn = this.speeduinoFanDuty = null;
+    this.speeduinoRpm = this.speeduinoCoolant = this.speeduinoIat = this.speeduinoSpeed = null;
+    this.speeduinoStale = false;
+    this.flexEnabled = this.fanMode = null;
     this._draw();
+  }
+
+  /** Cor de um valor que vem da Speeduino — cinza se a conexão caiu. */
+  _sd(color) {
+    return this.speeduinoStale ? COLOR_STALE : color;
   }
 
   _draw() {
@@ -158,102 +230,119 @@ export class DashboardView {
     ctx.fillStyle = COLOR_BG;
     ctx.fillRect(0, 0, w, h);
 
-    // Tira à direita reservada pra MAP/TPS (as duas barras verticais, lado
-    // a lado); o resto é a área "principal" (conta-giros + faixa de baixo
-    // unificada, sem nada tampando a face do mostrador).
-    const stripW = Math.max(w * 0.13, 60);
-    const mainW = w - stripW;
-    const bottomBandH = h * 0.26;
+    const pad = Math.max(6, Math.min(w, h) * 0.02);
+    let tachBox, side;
+    if (h >= w * 1.15) {
+      // Em pé: conta-giros na largura toda (sem passar da borda), as duas
+      // faixas embaixo.
+      const r = Math.min((w - 2 * pad) / 2 / TACH_HALF_W, (h * 0.52) / TACH_H);
+      tachBox = { x: pad, y: pad, w: w - 2 * pad, h: r * TACH_H };
+      const y = pad + tachBox.h;
+      side = { x: pad, y, w: w - 2 * pad, h: h - y - pad };
+    } else {
+      // Deitado: conta-giros à esquerda na altura toda, faixas à direita.
+      const tachW = Math.min(w * 0.5, ((h - 2 * pad) / TACH_H) * 2 * TACH_HALF_W);
+      tachBox = { x: pad, y: pad, w: tachW - pad, h: h - 2 * pad };
+      side = { x: tachW + pad, y: pad, w: w - tachW - 2 * pad, h: h - 2 * pad };
+    }
 
-    // ---- Conta-giros central, com velocidade (e RPM em dígitos) no
-    // meio — dimensionado pela ALTURA disponível, não pela largura: numa
-    // tela estreita isso faz o círculo crescer além de mainW e sobrepor
-    // água/ar (que ficam nas pontas, ver faixa de baixo) — de propósito,
-    // pra não sobrar vão vazio embaixo do mostrador. O fundo dele quase
-    // encosta no topo do FLEX (o vão do conta-giros ali embaixo já fica
-    // vazio mesmo, é onde a fileira central pode entrar por baixo). ----
-    const marginTop = h * 0.02;
-    const tachBottomY = h - bottomBandH * 0.48;
-    // O que baliza o tamanho agora são as pontas 0/7 da escala (ficam a
-    // r*0.78 de raio, nos ângulos 135°/45° — bem mais perto do centro que
-    // a borda do círculo) e a legenda "RPM ×1000", subida pra dentro do
-    // vão de baixo do mostrador (r*0.62, não mais r*1.08) — as duas quase
-    // encostam na fileira de baixo numa tela larga, de propósito.
-    let rTach = (tachBottomY - marginTop) / 1.85;
-    // Teto: mainW*0.5 já encosta o círculo nas duas bordas de mainW — um
-    // pouco além disso (a tira à direita é repintada por cima, ver
-    // abaixo) deixa ele morder as cúpulas de água/ar sem comer a tira.
-    rTach = Math.min(rTach, mainW * 0.54);
-    const cy = marginTop + rTach;
-    const cx = mainW * 0.5;
+    // Tamanho único de valor pras duas faixas (cúpulas e leituras), pra
+    // ficar harmônico: o menor que cabe nas duas.
+    const readouts = this._readoutItems();
+    const barW = Math.max(44, Math.min(side.w * 0.15, 76));
+    const domeCellW = (side.w - 2 * barW - 2 * pad) / 2;
+    const rDome = Math.max(10, Math.min(domeCellW * 0.46, (side.h * 0.56) / 1.75));
+    const readCellW = side.w / readouts.length;
+    const valuePx = Math.max(14, Math.min(rDome * 0.62, readCellW * 0.36, side.h * 0.44 * 0.42));
+    const labelPx = Math.max(11, valuePx * 0.4);
+    const unitPx = Math.max(10, valuePx * 0.36);
+    const fonts = { valuePx, labelPx, unitPx };
+
+    // Altura que cada faixa precisa de fato; o que sobra vira vãos iguais
+    // (sem faixa vazia sobrando embaixo nem cúpula grudada no fundo). As
+    // barras ganham um pouco mais que as cúpulas.
+    const domeH = rDome * 1.08 + labelPx * 1.9;
+    const readH = valuePx + unitPx * 1.3 + labelPx * 1.5;
+    const tempsH = Math.min(side.h * 0.62, domeH * 1.6 + labelPx * 1.5);
+    const gap = Math.max(0, (side.h - tempsH - readH) / 3);
+    const tempsBox = { x: side.x, y: side.y + gap, w: side.w, h: tempsH };
+    const readBox = { x: side.x, y: tempsBox.y + tempsH + gap, w: side.w, h: readH };
+
+    // ---- Conta-giros ----
+    const rTach = Math.min(tachBox.w / 2 / TACH_HALF_W, tachBox.h / TACH_H);
+    const cx = tachBox.x + tachBox.w / 2;
+    const cy = tachBox.y + (tachBox.h - rTach * TACH_H) / 2 + rTach * TACH_TOP;
     this._tach(cx, cy, rTach);
 
-    // ---- Faixa de baixo única: Água | Ponto | Flex | Baro | Ar admissão —
-    // água/ar nas pontas ("mais pra fora"), maiores e mais altas que o
-    // trio do meio: são as duas que importam pra não fundir o motor,
-    // ponto/flex/baro são só consulta ocasional. Nada aqui encosta no
-    // conta-giros. ----
-    const domeCy = h - bottomBandH * 0.58;
-    const rFoot = Math.min(bottomBandH * 0.5, mainW * 0.095);
-    const readoutCy = h - bottomBandH * 0.30;
-    const readoutBoxH = bottomBandH * 0.62;
-    const slotX = (frac) => mainW * frac;
+    // ---- Faixa do meio: MAP | ÁGUA | AR | TPS ----
+    const tb = tempsBox;
+    const barH = tb.h;
+    this._verticalBar(tb.x, tb.y, barW, barH, 'MAP',
+      fmt(this.speeduinoMap), 'kPa',
+      this.speeduinoMap != null ? this.speeduinoMap / 105 : 0, this._sd(COLOR_BLUE), fonts);
+    this._verticalBar(tb.x + tb.w - barW, tb.y, barW, barH, 'TPS',
+      fmt(this.speeduinoTps), '%',
+      this.speeduinoTps != null ? this.speeduinoTps / 100 : 0, this._sd(tpsColor(this.speeduinoTps)), fonts);
 
-    this._domeGauge(slotX(0.10), domeCy, rFoot, 'ÁGUA',
-      this.coolantTemp != null ? this.coolantTemp.toFixed(0) : '—', '°C',
+    // Cúpula centrada na altura da faixa (base = centro da meia-lua).
+    const domeBaseY = tb.y + (tb.h - domeH) / 2 + rDome * 1.08;
+    const domeX1 = tb.x + barW + pad + domeCellW / 2;
+    const domeX2 = tb.x + tb.w - barW - pad - domeCellW / 2;
+    // Água e ar seguem a fonte de quem mandou: se for a Speeduino e ela
+    // caiu, ficam cinza também.
+    const coolantFromSd = this.coolantTemp == null;
+    const iatFromSd = this.intakeAirTemp == null;
+    this._domeGauge(domeX1, domeBaseY, rDome, 'ÁGUA',
+      fmt(this.shownCoolant), '°C',
       // Faixa 60-120°C, não 0-130: abaixo de 60 é só "ainda esquentando"
       // (mesmo corte do azul/frio do coolantColor) e não interessa pela
-      // posição, só pela cor — dá mais resolução de ponteiro justo na
-      // faixa que se observa de verdade dirigindo (60-105, normal até o
-      // limiar de alerta).
-      this.coolantTemp != null ? (this.coolantTemp - 60) / 60 : 0, coolantColor(this.coolantTemp));
+      // posição, só pela cor — dá mais resolução justo na faixa que se
+      // observa de verdade dirigindo (60-105, normal até o limiar de alerta).
+      this.shownCoolant != null ? (this.shownCoolant - 60) / 60 : 0,
+      coolantFromSd ? this._sd(coolantColor(this.shownCoolant)) : coolantColor(this.shownCoolant), fonts);
+    this._domeGauge(domeX2, domeBaseY, rDome, 'AR ADM.',
+      fmt(this.shownIat), '°C',
+      // Faixa 10-60°C — limites dados pelo usuário.
+      this.shownIat != null ? (this.shownIat - 10) / 50 : 0,
+      iatFromSd ? this._sd(intakeAirColor(this.shownIat)) : intakeAirColor(this.shownIat), fonts);
 
-    this._readout(slotX(0.30), readoutCy, 'PONTO',
-      this.speeduinoAdvance != null ? this.speeduinoAdvance.toFixed(0) : '—', '°',
-      COLOR_GREEN, readoutBoxH);
+    // ---- Faixa de baixo: Ponto | Flex | Baro | Ventoinha ----
+    readouts.forEach((item, i) => {
+      const x = readBox.x + readCellW * (i + 0.5);
+      this._readout(x, readBox.y, readBox.h, item, fonts);
+    });
+  }
 
-    this._readout(slotX(0.5), readoutCy, 'FLEX',
-      this.speeduinoFlexPct != null ? String(this.speeduinoFlexPct) : '—', '% etanol',
-      COLOR_GREEN, readoutBoxH);
-
-    this._readout(slotX(0.70), readoutCy, 'BARO',
-      this.speeduinoBaro != null ? this.speeduinoBaro.toFixed(0) : '—', 'kPa',
-      COLOR_GREEN, readoutBoxH);
-
-    this._domeGauge(slotX(0.90), domeCy, rFoot, 'AR ADM.',
-      this.intakeAirTemp != null ? this.intakeAirTemp.toFixed(0) : '—', '°C',
-      // Faixa 10-60°C — limites dados pelo usuário, cobre o que se observa
-      // na admissão sem desperdiçar resolução do ponteiro.
-      this.intakeAirTemp != null ? (this.intakeAirTemp - 10) / 50 : 0, intakeAirColor(this.intakeAirTemp));
-
-    // Repinta a tira à direita por cima de qualquer coisa — numa tela
-    // estreita o conta-giros pode crescer até quase encostar nela (só não
-    // pode invadir de vez, ver teto de rTach acima); isso garante que
-    // nenhum resto de arco/zona colorida sobre atrás das barras.
-    ctx.fillStyle = COLOR_BG;
-    ctx.fillRect(mainW, 0, stripW, h);
-
-    // ---- MAP/TPS: duas barras verticais lado a lado, nível subindo de
-    // baixo pra cima — os dois andam quase juntos (carga do motor). ----
-    const barPad = stripW * 0.14;
-    const barW = (stripW - barPad * 3) / 2;
-    const barX = mainW + barPad;
-    const barY = h * 0.16;
-    const barH = h * 0.68;
-    this._verticalBar(barX, barY, barW, barH, 'MAP',
-      this.speeduinoMap != null ? this.speeduinoMap.toFixed(0) : '—', 'kPa',
-      this.speeduinoMap != null ? this.speeduinoMap / 105 : 0, COLOR_BLUE);
-
-    this._verticalBar(barX + barW + barPad, barY, barW, barH, 'TPS',
-      this.speeduinoTps != null ? this.speeduinoTps.toFixed(0) : '—', '%',
-      this.speeduinoTps != null ? this.speeduinoTps / 100 : 0, tpsColor(this.speeduinoTps));
+  /** Leituras da faixa de baixo; Flex e ventoinha só se habilitados na tune
+   * (desconhecido = mostra, que é o comportamento de antes). */
+  _readoutItems() {
+    const items = [
+      { label: 'PONTO', value: fmt(this.speeduinoAdvance), unit: '°', color: this._sd(COLOR_GREEN) },
+    ];
+    if (this.flexEnabled !== false) {
+      items.push({ label: 'FLEX', value: this.speeduinoFlexPct != null ? String(this.speeduinoFlexPct) : '—', unit: '% etanol', color: this._sd(COLOR_GREEN) });
+    }
+    items.push({ label: 'BARO', value: fmt(this.speeduinoBaro), unit: 'kPa', color: this._sd(COLOR_GREEN) });
+    if (this.fanMode !== 0) {
+      const on = this.speeduinoFanOn === 1;
+      const pwm = this.fanMode === 2;
+      let unit = '—';
+      if (this.speeduinoFanOn != null) {
+        unit = pwm && on ? `${this.speeduinoFanDuty.toFixed(0)}%` : (on ? 'ligada' : 'desligada');
+      }
+      items.push({
+        label: 'VENTOINHA', fan: true, on, unit,
+        color: this._sd(on ? COLOR_CYAN : COLOR_ARC_BG),
+      });
+    }
+    return items;
   }
 
   /** Conta-giros: ponteiro + zonas coloridas de fundo (verde/amarelo/
-   * vermelho, mesmos limiares de sempre) + marcações numeradas, como um
-   * tacômetro de painel de verdade. Velocidade em dígitos no centro —
-   * é o dado que se quer ler rápido, não o RPM exato (esse já se sente
-   * pelo motor; o ponteiro + zona de cor bastam). */
+   * vermelho) + marcações numeradas, como um tacômetro de painel de verdade.
+   * Velocidade em dígitos no centro, RPM em dígitos acima dela e o lambda
+   * no vão de baixo. Ocupa de cy - r*TACH_TOP até cy + r*(TACH_H - TACH_TOP),
+   * e r*TACH_HALF_W pra cada lado (o aro com a espessura do arco). */
   _tach(cx, cy, r) {
     const ctx = this.ctx;
     const startDeg = 135;
@@ -277,7 +366,7 @@ export class DashboardView {
     }
     ctx.globalAlpha = 1;
 
-    // Marcações numeradas 0-7 (x1000 rpm), como num tacômetro de verdade.
+    // Marcações numeradas 0-7 (x1000 rpm).
     ctx.fillStyle = COLOR_LABEL;
     ctx.font = `${Math.round(r * 0.13)}px sans-serif`;
     ctx.textAlign = 'center';
@@ -298,12 +387,10 @@ export class DashboardView {
     ctx.textBaseline = 'alphabetic';
 
     // Ponteiro — sai de uma "zona de segurança" ao redor do centro (onde
-    // ficam os dígitos de RPM e velocidade, até 3 caracteres tipo "168")
-    // até perto do aro. Raio interno maior que a metade da largura do
-    // texto pra não cruzar por cima dos números.
-    const rpmFrac = clamp01((this.rpm ?? 0) / RPM_MAX);
+    // ficam os dígitos) até perto do aro.
+    const rpmFrac = clamp01((this.shownRpm ?? 0) / RPM_MAX);
     const needleDeg = startDeg + sweepDeg * rpmFrac;
-    const needleColor = rpmColor(this.rpm);
+    const needleColor = this.rpm == null ? this._sd(rpmColor(this.shownRpm)) : rpmColor(this.shownRpm);
     const inner = polar(cx, cy, r * 0.62, needleDeg);
     const outer = polar(cx, cy, r * 0.85, needleDeg);
     ctx.strokeStyle = needleColor;
@@ -313,48 +400,48 @@ export class DashboardView {
     ctx.moveTo(inner.x, inner.y);
     ctx.lineTo(outer.x, outer.y);
     ctx.stroke();
-
-    // Tampa na ponta interna do ponteiro (não no centro — o centro é o
-    // vão reservado pro dígito de velocidade).
     ctx.fillStyle = needleColor;
     ctx.beginPath();
     ctx.arc(inner.x, inner.y, r * 0.045, 0, Math.PI * 2);
     ctx.fill();
 
-    // Legenda "RPM x1000" no vão de baixo do mostrador (contexto da escala
-    // do ponteiro/zonas coloridas).
-    ctx.fillStyle = COLOR_LABEL;
-    ctx.font = `${Math.round(r * 0.1)}px sans-serif`;
     ctx.textAlign = 'center';
-    ctx.fillText('RPM ×1000', cx, cy + r * 0.62);
-
-    // RPM em dígitos, acima da velocidade — o ponteiro dá a noção rápida
-    // de zona, mas o valor exato também fica disponível, não só o
-    // analógico.
+    // RPM em dígitos, acima da velocidade.
     ctx.fillStyle = needleColor;
     ctx.font = `bold ${Math.round(r * 0.2)}px sans-serif`;
-    ctx.fillText(this.rpm != null ? String(this.rpm) : '—', cx, cy - r * 0.24);
+    ctx.fillText(this.shownRpm != null ? String(this.shownRpm) : '—', cx, cy - r * 0.24);
     ctx.fillStyle = COLOR_UNIT;
     ctx.font = `${Math.round(r * 0.09)}px sans-serif`;
     ctx.fillText('rpm', cx, cy - r * 0.1);
 
     // Velocidade em dígitos, o destaque do centro do mostrador.
-    ctx.fillStyle = this.speed != null ? speedColor(this.speed) : COLOR_TEXT;
+    const speedCol = this.shownSpeed != null ? speedColor(this.shownSpeed) : COLOR_TEXT;
+    ctx.fillStyle = this.speed == null ? this._sd(speedCol) : speedCol;
     ctx.font = `bold ${Math.round(r * 0.38)}px sans-serif`;
-    ctx.fillText(this.speed != null ? String(this.speed) : '—', cx, cy + r * 0.28);
+    ctx.fillText(this.shownSpeed != null ? String(this.shownSpeed) : '—', cx, cy + r * 0.27);
     ctx.fillStyle = COLOR_UNIT;
-    ctx.font = `${Math.round(r * 0.12)}px sans-serif`;
-    ctx.fillText('km/h', cx, cy + r * 0.46);
+    ctx.font = `${Math.round(r * 0.1)}px sans-serif`;
+    ctx.fillText('km/h', cx, cy + r * 0.41);
+
+    // Lambda no vão de baixo, entre o "0" e o "7": valor grande colorido
+    // pela distância do alvo, e o alvo da tune embaixo.
+    const lam = this.speeduinoLambda;
+    const target = this.speeduinoLambdaTarget;
+    ctx.fillStyle = this._sd(lambdaColor(lam, target));
+    ctx.font = `bold ${Math.round(r * 0.21)}px sans-serif`;
+    ctx.fillText(lam != null ? lam.toFixed(2) : '—', cx, cy + r * 0.69);
+    ctx.fillStyle = COLOR_LABEL;
+    ctx.font = `${Math.round(r * 0.095)}px sans-serif`;
+    ctx.fillText(target != null ? `λ  alvo ${target.toFixed(2)}` : 'λ', cx, cy + r * 0.86);
   }
 
-  /** Gauge pequena em cúpula (meio-círculo, flat pra baixo) — usada pra
-   * água/ar admissão na faixa de baixo. */
-  _domeGauge(cx, cy, r, label, value, unit, fraction, color) {
+  /** Cúpula (meio-círculo, flat pra baixo) — água e ar admissão. (cx, cy)
+   * é o centro da base; o rótulo vai embaixo dela. */
+  _domeGauge(cx, cy, r, label, value, unit, fraction, color, fonts) {
     const ctx = this.ctx;
-    const arcWidth = r * 0.16;
+    const arcWidth = r * 0.14;
     fraction = clamp01(fraction);
 
-    // Fundo (dá contraste pra sobrepor o conta-giros sem se perder nele).
     ctx.fillStyle = COLOR_GAUGE_BG;
     ctx.beginPath();
     ctx.arc(cx, cy, r * 1.08, Math.PI, Math.PI * 2);
@@ -365,85 +452,112 @@ export class DashboardView {
     ctx.strokeStyle = COLOR_ARC_BG;
     ctx.lineWidth = arcWidth;
     ctx.beginPath();
-    ctx.arc(cx, cy, r, Math.PI, Math.PI * 2);
+    ctx.arc(cx, cy, r * 0.9, Math.PI, Math.PI * 2);
     ctx.stroke();
 
-    ctx.strokeStyle = color;
+    if (fraction > 0) {
+      ctx.strokeStyle = color;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r * 0.9, Math.PI, Math.PI + Math.PI * fraction);
+      ctx.stroke();
+    }
+
+    ctx.textAlign = 'center';
+    ctx.fillStyle = color;
+    ctx.font = `bold ${Math.round(fonts.valuePx)}px sans-serif`;
+    ctx.fillText(value, cx, cy - fonts.unitPx * 1.25);
+    ctx.fillStyle = COLOR_UNIT;
+    ctx.font = `${Math.round(fonts.unitPx)}px sans-serif`;
+    ctx.fillText(unit, cx, cy - fonts.unitPx * 0.15);
+    ctx.fillStyle = COLOR_LABEL;
+    ctx.font = `${Math.round(fonts.labelPx)}px sans-serif`;
+    ctx.fillText(label, cx, cy + fonts.labelPx * 1.35);
+  }
+
+  /** Leitura sem arco, mesma tipografia da cúpula: valor, unidade embaixo,
+   * rótulo por último. Ventoinha troca o valor por um ícone. */
+  _readout(cx, y, h, item, fonts) {
+    const ctx = this.ctx;
+    const { valuePx, labelPx, unitPx } = fonts;
+    const blockH = valuePx + unitPx * 1.3 + labelPx * 1.5;
+    const top = y + (h - blockH) / 2;
+    const valueBase = top + valuePx * 0.85;
+
+    ctx.textAlign = 'center';
+    if (item.fan) {
+      this._fanIcon(cx, valueBase - valuePx * 0.36, valuePx * 0.5, item.color, item.on);
+    } else {
+      ctx.fillStyle = item.color;
+      ctx.font = `bold ${Math.round(valuePx)}px sans-serif`;
+      ctx.fillText(item.value, cx, valueBase);
+    }
+    ctx.fillStyle = item.fan && item.on ? item.color : COLOR_UNIT;
+    ctx.font = `${Math.round(unitPx)}px sans-serif`;
+    ctx.fillText(item.unit, cx, valueBase + unitPx * 1.3);
+    ctx.fillStyle = COLOR_LABEL;
+    ctx.font = `${Math.round(labelPx)}px sans-serif`;
+    ctx.fillText(item.label, cx, valueBase + unitPx * 1.3 + labelPx * 1.5);
+  }
+
+  /** Hélice de 3 pás. */
+  _fanIcon(cx, cy, r, color, on) {
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.fillStyle = color;
+    for (let i = 0; i < 3; i++) {
+      ctx.rotate((Math.PI * 2) / 3);
+      ctx.beginPath();
+      ctx.ellipse(0, -r * 0.5, r * 0.26, r * 0.5, 0.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
     ctx.beginPath();
-    ctx.arc(cx, cy, r, Math.PI, Math.PI + Math.PI * fraction);
-    ctx.stroke();
-
-    ctx.textAlign = 'center';
-    ctx.fillStyle = color;
-    ctx.font = `bold ${Math.round(r * 0.44)}px sans-serif`;
-    ctx.fillText(value, cx, cy - r * 0.28);
-    ctx.fillStyle = COLOR_UNIT;
-    ctx.font = `${Math.round(r * 0.22)}px sans-serif`;
-    ctx.fillText(unit, cx, cy - r * 0.02);
-    ctx.fillStyle = COLOR_LABEL;
-    ctx.font = `${Math.round(r * 0.22)}px sans-serif`;
-    ctx.fillText(label, cx, cy + r * 0.34);
+    ctx.arc(0, 0, r * 0.16, 0, Math.PI * 2);
+    ctx.fillStyle = on ? COLOR_BG : COLOR_GAUGE_BG;
+    ctx.fill();
+    ctx.restore();
   }
 
-  /** Leitura periférica — sem forma de gauge, só um número grande
-   * colorido; pra sinais de consulta ocasional (ponto/baro/flex), não algo
-   * pra reagir em cima na hora. */
-  _readout(cx, cy, label, value, unit, color, boxH) {
+  /** Barra vertical que enche de baixo pra cima (nível). Rótulo em cima,
+   * valor embaixo — mesmos tamanhos das cúpulas. */
+  _verticalBar(x, y, w, h, label, value, unit, fraction, color, fonts) {
     const ctx = this.ctx;
-    const scale = boxH * 0.42;
-    ctx.textAlign = 'center';
-    ctx.fillStyle = COLOR_LABEL;
-    ctx.font = `${Math.round(scale * 0.34)}px sans-serif`;
-    ctx.fillText(label, cx, cy - scale * 0.5);
-    ctx.fillStyle = color;
-    ctx.font = `bold ${Math.round(scale * 0.72)}px sans-serif`;
-    ctx.fillText(value, cx, cy + scale * 0.28);
-    ctx.fillStyle = COLOR_UNIT;
-    ctx.font = `${Math.round(scale * 0.3)}px sans-serif`;
-    ctx.fillText(unit, cx, cy + scale * 0.66);
-  }
-
-  /** Barra vertical que enche de baixo pra cima (nível, tipo bateria/
-   * combustível). MAP e TPS ficam lado a lado (o mesmo _draw() as posiciona
-   * adjacentes) porque andam quase juntos (carga do motor). */
-  _verticalBar(x, y, w, h, label, value, unit, fraction, color) {
-    const ctx = this.ctx;
-    const labelH = h * 0.09;
-    const valueH = h * 0.16;
+    const labelH = fonts.labelPx * 1.5;
+    const valueH = fonts.valuePx * 0.8 + fonts.unitPx * 1.4;
     const trackY = y + labelH;
-    const trackH = h - labelH - valueH;
+    const trackH = Math.max(4, h - labelH - valueH);
     const trackBottom = trackY + trackH;
+    const radius = Math.min(8, w * 0.15);
     fraction = clamp01(fraction);
 
     ctx.textAlign = 'center';
     ctx.fillStyle = COLOR_LABEL;
-    ctx.font = `${Math.round(Math.min(w * 0.42, labelH * 0.8))}px sans-serif`;
-    ctx.fillText(label, x + w / 2, y + labelH * 0.85);
+    ctx.font = `${Math.round(fonts.labelPx)}px sans-serif`;
+    ctx.fillText(label, x + w / 2, y + fonts.labelPx);
 
     ctx.fillStyle = COLOR_GAUGE_BG;
     ctx.beginPath();
-    ctx.roundRect(x, trackY, w, trackH, Math.min(6, w * 0.2));
+    ctx.roundRect(x, trackY, w, trackH, radius);
     ctx.fill();
 
     const fillH = trackH * fraction;
     if (fillH > 0) {
-      const drawH = Math.max(fillH, Math.min(6, w * 0.2));
-      ctx.fillStyle = color;
+      ctx.save();
       ctx.beginPath();
-      ctx.roundRect(x, trackBottom - drawH, w, drawH, Math.min(6, w * 0.2));
-      ctx.fill();
-      // Preenchimento é retangular acima da base arredondada — só a borda
-      // de baixo precisa de canto, o resto é reto (nível "subindo" mesmo).
-      if (fillH > 6) {
-        ctx.fillRect(x, trackBottom - fillH, w, fillH - 6);
-      }
+      ctx.roundRect(x, trackY, w, trackH, radius);
+      ctx.clip();
+      ctx.fillStyle = color;
+      ctx.fillRect(x, trackBottom - fillH, w, fillH);
+      ctx.restore();
     }
 
+    const valueSize = Math.min(fonts.valuePx * 0.8, w * 0.5);
     ctx.fillStyle = color;
-    ctx.font = `bold ${Math.round(Math.min(w * 0.46, valueH * 0.7))}px sans-serif`;
-    ctx.fillText(value, x + w / 2, trackY + trackH + valueH * 0.62);
+    ctx.font = `bold ${Math.round(valueSize)}px sans-serif`;
+    ctx.fillText(value, x + w / 2, trackBottom + valueSize * 1.0);
     ctx.fillStyle = COLOR_UNIT;
-    ctx.font = `${Math.round(Math.min(w * 0.3, valueH * 0.4))}px sans-serif`;
-    ctx.fillText(unit, x + w / 2, trackY + trackH + valueH * 0.94);
+    ctx.font = `${Math.round(fonts.unitPx)}px sans-serif`;
+    ctx.fillText(unit, x + w / 2, trackBottom + valueSize * 1.0 + fonts.unitPx * 1.2);
   }
 }
+

@@ -21,8 +21,9 @@ export class Elm327Manager {
     this.connected = false;
   }
 
-  async connect() {
-    await this.session.open(BAUD_RATE, ELM327_USB_FILTERS);
+  /** port: porta já autorizada (reconexão); sem ela, abre o seletor. */
+  async connect(port = null) {
+    await this.session.open(BAUD_RATE, ELM327_USB_FILTERS, port);
     this.connected = true;
     try {
       await this._init();

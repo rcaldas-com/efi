@@ -86,3 +86,18 @@ test('CH340 dá erro com o nome do chip e fecha o dispositivo', async () => {
   await assert.rejects(new UsbSerialPort(dev).open({ baudRate: 38400 }), /CH340/);
   assert.ok(dev.log.includes('close'));
 });
+
+test('reabre a mesma porta depois de fechar (reconexão) e volta a ler', async () => {
+  const dev = fakeDevice({ incoming: [[0x01], [0x02]] });
+  const port = new UsbSerialPort(dev);
+  await port.open({ baudRate: 115200 });
+  let reader = port.readable.getReader();
+  assert.deepEqual([...(await reader.read()).value], [0x01]);
+  await reader.cancel();
+  await port.close();
+  dev.log.length = 0;
+  await port.open({ baudRate: 115200 });
+  assert.ok(dev.log.includes('open') && dev.log.includes('claim 1'));
+  reader = port.readable.getReader();
+  assert.deepEqual([...(await reader.read()).value], [0x02]);
+});

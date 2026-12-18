@@ -28,21 +28,24 @@ export class SerialSession {
     this.writer = null;
     this._bytes = new Uint8Array(0);
     this._pumping = false;
+    this._pumpAlive = false;
     this._waiters = [];
   }
 
   /** Pede ao usuário pra escolher a porta (diálogo do Chrome) e abre com os
    * parâmetros informados. filters é opcional — lista de {usbVendorId,
    * usbProductId} pra restringir o que aparece no diálogo, mesmo papel do
-   * device_filter.xml do app Android. */
-  async open(baudRate, filters) {
+   * device_filter.xml do app Android. port: porta já autorizada (reconexão,
+   * ver findGrantedPort) — aí não abre o seletor. */
+  async open(baudRate, filters, port = null) {
     if (!serialAvailable()) {
       throw new Error('Sem acesso a porta serial neste navegador — use o Chrome (ou Edge) em https ou http://localhost');
     }
-    this.port = useWebUsb()
+    const chosen = port || (useWebUsb()
       ? await requestUsbSerialPort(filters)
-      : await navigator.serial.requestPort(filters ? { filters } : {});
-    await this.port.open({ baudRate, dataBits: 8, stopBits: 1, parity: 'none' });
+      : await navigator.serial.requestPort(filters ? { filters } : {}));
+    await chosen.open({ baudRate, dataBits: 8, stopBits: 1, parity: 'none' });
+    this.port = chosen;
     this.writer = this.port.writable.getWriter();
     this.reader = this.port.readable.getReader();
     this._bytes = new Uint8Array(0);
@@ -50,7 +53,15 @@ export class SerialSession {
     this._pump();
   }
 
+  /** O loop de leitura ainda está vivo? Se ele cair (aba em segundo plano,
+   * transferência USB falhou, cabo solto), a porta continua "aberta" mas
+   * nada mais chega — quem usa a sessão precisa saber pra reconectar. */
+  isReading() {
+    return this.port !== null && this._pumpAlive;
+  }
+
   async _pump() {
+    this._pumpAlive = true;
     try {
       while (this._pumping) {
         const { value, done } = await this.reader.read();
@@ -66,6 +77,9 @@ export class SerialSession {
     } catch (e) {
       // porta fechada/desconectada no meio da leitura — normal ao chamar
       // close(); waiters pendentes só estouram por timeout, sem erro aqui.
+      if (this._pumping) console.warn('[serial] leitura caiu:', e);
+    } finally {
+      this._pumpAlive = false;
     }
   }
 

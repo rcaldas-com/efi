@@ -16,6 +16,7 @@
 // não existe: grava no armazenamento privado do site (DeviceSink, abaixo) e
 // baixa o arquivo ao parar.
 const TICK_MS = 100; // 10Hz, igual ao Android
+const SPEEDUINO_STALE_MS = 1000; // leitura mais velha que isso não vai pro log
 
 // No celular o log vai pro armazenamento do site (OPFS) a cada FLUSH_MS, não
 // só no fim: a aba pode morrer no meio (bateria, celular matou o Chrome) e o
@@ -42,9 +43,12 @@ const COLUMN_UNITS = [
 ];
 
 /** Baixa um arquivo pelo navegador (no Android cai em Downloads). Tipo
- * genérico de propósito: com text/plain o Android renomeia pra .msl.txt. */
+ * próprio de propósito: com text/plain o Android renomeia pra .msl.txt, e
+ * application/octet-stream também — o Chrome do Android "remapeia" tipo
+ * genérico e acabou em text/plain (visto num celular real). Tipo
+ * específico que o Android não conhece fica como veio, e o nome também. */
 export function downloadBlob(blob, name) {
-  const url = URL.createObjectURL(new Blob([blob], { type: 'application/octet-stream' }));
+  const url = URL.createObjectURL(new Blob([blob], { type: 'application/x-msl' }));
   const a = document.createElement('a');
   a.href = url;
   a.download = name;
@@ -193,6 +197,13 @@ export class MslLogger {
     return this._recording;
   }
 
+  /** Grava já o que está pendente (celular) — chamado quando a aba sai da
+   * frente: se o Android matar a aba em segundo plano, perde-se só o que veio
+   * depois disso, não os últimos 5s. */
+  flush() {
+    return this._deviceSink ? this._deviceSink._flush() : Promise.resolve();
+  }
+
   isPaused() {
     return this._paused;
   }
@@ -286,8 +297,18 @@ export class MslLogger {
     // Snapshot local — speeduinoData pode ser trocado pelo loop de poll
     // entre a leitura de um campo e outro; o snapshot evita misturar
     // campos de dois instantes diferentes na mesma linha.
-    const sd = this._speeduinoData;
-    const t = (Date.now() - this._startTime) / 1000;
+    const now = Date.now();
+    // Leitura da Speeduino velha (porta caiu, reconectando) não entra: repetir
+    // o último valor por segundos mentiria no log. Sem nenhuma fonte viva, a
+    // linha inteira fica de fora — o salto no Time mostra o buraco.
+    const fresh = this._speeduinoData;
+    const sd = fresh && now - fresh.timestamp <= SPEEDUINO_STALE_MS ? fresh : null;
+    if (!sd && this._lambda1 == null && this._lambda2 == null) return;
+    const t = (now - this._startTime) / 1000;
+    // Lambda: sonda do OBD2 (banco 1) quando há ELM327 lendo; sem ele, a
+    // sonda da própria Speeduino — carro só com Speeduino (Omega 2.2) tem a
+    // wideband nela, e é essa a coluna Lambda do log do TunerStudio.
+    const lambda1 = this._lambda1 ?? sd?.lambda ?? null;
 
     const fields = [
       t.toFixed(3),
@@ -301,7 +322,7 @@ export class MslLogger {
       sd?.veCurr != null ? String(sd.veCurr) : '',
       sd?.gammaE != null ? String(sd.gammaE) : '',
       sd?.lambdaTarget != null ? sd.lambdaTarget.toFixed(3) : '',
-      this._lambda1 != null ? this._lambda1.toFixed(3) : '',
+      lambda1 != null ? lambda1.toFixed(3) : '',
       this._lambda2 != null ? this._lambda2.toFixed(3) : '',
       // O limite de detonação anda junto com o teor de álcool do tanque —
       // mas isso é a tabela de VE, não a de ponto (que não entra aqui);

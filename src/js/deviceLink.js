@@ -1,0 +1,165 @@
+// Mantém uma conexão serial (Speeduino ou ELM327) viva sozinha: lembra qual
+// dispositivo foi escolhido e reabre o mesmo sem perguntar de novo quando
+//  - a aba recarrega (o Android mata a aba em segundo plano com frequência),
+//  - o app volta pra frente e a leitura tinha morrido (trocar pro Maps e
+//    voltar derrubava a leitura e ficava tudo parado),
+//  - o cabo solta e volta, ou as leituras param de responder.
+// getDevices()/getPorts() devolvem o que o usuário já autorizou, sem seletor
+// e sem precisar de toque — por isso dá pra reabrir sem interação.
+//
+// "Querer a conexão" (wanted) é o que fica guardado: só o Desconectar manual
+// esquece o dispositivo. Enquanto quiser, tenta de novo a cada RETRY_MS.
+import { findGrantedPort, portIdentity, matchesIdentity, useWebUsb } from './usbSerial.js';
+
+const RETRY_MS = 3000;
+
+export class DeviceLink {
+  /**
+   * @param {object} o
+   * @param {string} o.storageKey  chave no localStorage da identidade do dispositivo
+   * @param {object} o.manager     Elm327Manager/SpeeduinoManager (connect(port), disconnect(), session)
+   * @param {(port: any) => Promise<void>} o.setup  abre e inicializa; lança se não for o dispositivo certo
+   * @param {number} [o.retryMs]      intervalo entre tentativas de reconexão
+   * @param {number} [o.maxFailures]  leituras falhas seguidas que disparam reconexão (0 = não usa)
+   * @param {(text: string) => void} o.onStatus
+   * @param {() => void} o.onUp     conectado (começa o poll)
+   * @param {() => void} o.onDown   caiu ou desconectou (para o poll)
+   */
+  constructor({ storageKey, manager, setup, maxFailures = 0, retryMs = RETRY_MS, onStatus, onUp, onDown }) {
+    this.storageKey = storageKey;
+    this.manager = manager;
+    this.setup = setup;
+    this.maxFailures = maxFailures;
+    this.retryMs = retryMs;
+    this.onStatus = onStatus;
+    this.onUp = onUp;
+    this.onDown = onDown;
+    this.identity = this._load();
+    this.up = false;
+    this._failures = 0;
+    this._reconnecting = false;
+    this._listen();
+  }
+
+  /** Há dispositivo lembrado (o usuário quer essa conexão)? */
+  get wanted() {
+    return this.identity !== null;
+  }
+
+  /** Conexão nova pelo botão (abre o seletor do navegador). */
+  async connectNew() {
+    await this._open(null);
+  }
+
+  /** Desconectar manual: esquece o dispositivo, não reconecta mais. */
+  async disconnect() {
+    this._forget();
+    this._setDown();
+    await this.manager.disconnect().catch(() => {});
+  }
+
+  /** Ao carregar a página: reabre o dispositivo lembrado, se houver. */
+  async restore() {
+    if (this.wanted) await this.reconnect();
+  }
+
+  /** O poll avisa cada leitura: falhas seguidas demais = conexão morta. */
+  reportRead(ok) {
+    if (ok) { this._failures = 0; return; }
+    if (this.maxFailures && ++this._failures >= this.maxFailures) this.reconnect();
+  }
+
+  /** Confere se a leitura ainda está viva (app voltou pra frente, ou a cada
+   * volta do poll); se não, reconecta. */
+  check() {
+    if (!this.wanted || this._reconnecting) return;
+    if (!this.up || !this.manager.session.isReading()) this.reconnect();
+  }
+
+  async reconnect() {
+    if (this._reconnecting || !this.wanted) return;
+    this._reconnecting = true;
+    this._setDown();
+    try {
+      await this.manager.disconnect().catch(() => {});
+      while (this.wanted) {
+        this.onStatus('Reconectando…');
+        const port = await findGrantedPort(this.identity).catch(() => null);
+        if (port) {
+          try {
+            await this._open(port);
+            return;
+          } catch (e) {
+            console.warn(`[${this.storageKey}] reconexão falhou:`, e);
+          }
+        } else {
+          this.onStatus('Aguardando o cabo USB…');
+        }
+        await new Promise((r) => setTimeout(r, this.retryMs));
+      }
+    } finally {
+      this._reconnecting = false;
+    }
+  }
+
+  async _open(port) {
+    try {
+      await this.setup(port);
+    } catch (e) {
+      await this.manager.disconnect().catch(() => {});
+      throw e;
+    }
+    if (port === null) {
+      // Escolhido agora no seletor: guarda pra reabrir depois. Porta sem USB
+      // (Bluetooth no computador) não tem como ser achada de novo.
+      const id = portIdentity(this.manager.session.port);
+      this._save(id.vendorId != null ? id : null);
+    } else if (!this.wanted) {
+      // Desconectaram manualmente enquanto a reconexão abria a porta.
+      await this.manager.disconnect().catch(() => {});
+      return;
+    }
+    this._failures = 0;
+    this.up = true;
+    this.onUp();
+  }
+
+  _setDown() {
+    if (!this.up) return;
+    this.up = false;
+    this.onDown();
+  }
+
+  _listen() {
+    const target = useWebUsb() ? navigator.usb : ('serial' in navigator ? navigator.serial : null);
+    if (!target) return;
+    // Cabo solto: não espera o timeout das leituras.
+    target.addEventListener('disconnect', (ev) => {
+      const dev = ev.device || ev.target || ev.port;
+      if (this.wanted && matchesIdentity(this.identity, dev)) this.reconnect();
+    });
+    // Cabo de volta: tenta já, sem esperar a próxima volta do RETRY_MS.
+    target.addEventListener('connect', (ev) => {
+      const dev = ev.device || ev.target || ev.port;
+      if (this.wanted && !this.up && !this._reconnecting && matchesIdentity(this.identity, dev)) this.reconnect();
+    });
+  }
+
+  _load() {
+    try {
+      return JSON.parse(localStorage.getItem(this.storageKey)) || null;
+    } catch {
+      return null;
+    }
+  }
+
+  _save(id) {
+    this.identity = id;
+    if (id) localStorage.setItem(this.storageKey, JSON.stringify(id));
+    else localStorage.removeItem(this.storageKey);
+  }
+
+  _forget() {
+    this._save(null);
+  }
+}
