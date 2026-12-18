@@ -1,7 +1,7 @@
 {
   "name": "EFI",
   "short_name": "EFI",
-  "description": "Painel, lambda e log da Speeduino e do OBD2 pelo navegador",
+  "description": "Dash, lambda e log da Speeduino e do OBD2 pelo navegador",
   "lang": "pt-BR",
   "start_url": "./",
   "scope": "./",
