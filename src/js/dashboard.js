@@ -143,6 +143,9 @@ export class DashboardView {
     // Consumo médio desde o último abastecimento (FuelTrip, do app).
     this.tripAvgKml = null;
     this.tripKm = 0;
+    // Correção da distância só pro consumo (hodômetro/GPS ÷ VSS); a
+    // velocidade no mostrador continua a do VSS.
+    this.distFactor = 1;
     // Toque numa leitura: o app decide o que fazer (MÉDIA → zerar).
     this.onReadoutTap = null;
     this._hits = [];
@@ -447,7 +450,7 @@ export class DashboardView {
     } else if (this.fuelLphAvg < 0.05) {
       item.value = '∞';
     } else {
-      const kml = this.speedAvg / this.fuelLphAvg;
+      const kml = (this.speedAvg * this.distFactor) / this.fuelLphAvg;
       item.value = kml >= 99.5 ? '99+' : kml.toFixed(1);
     }
     return item;

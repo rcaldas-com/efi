@@ -55,8 +55,7 @@ function crc32(bytes) {
  *                         já vem com ele somado)
  *   pulsos/min por bico = nSquirts × rpm / 2 (4 tempos) ou × rpm (2 tempos)
  *   cc/min = bicos × vazão (cc/min) × tempo útil (min) × pulsos/min
- * fuelFactor: correção calibrada contra o abastecimento (1 = sem correção).
- * cfg: { injFlowCcMin, injOpenRaw, nInjectors, twoStroke, fuelFactor } — vazão vem das
+ * cfg: { injFlowCcMin, injOpenRaw, nInjectors, twoStroke } — vazão vem das
  * Configurações do app (a Speeduino não guarda; no TunerStudio fica no
  * vehicle.properties). null se faltar algum dado. Bicos secundários
  * (staging) não entram. */
@@ -68,7 +67,7 @@ export function fuelFlowLph(d, cfg) {
   const effUs = Math.max(0, d.pw1Ms * 1000 - openUs);
   const pulsesPerMin = d.nSquirts * (cfg.twoStroke ? d.rpm : d.rpm / 2);
   const ccPerMin = cfg.nInjectors * cfg.injFlowCcMin * (effUs / 60e6) * pulsesPerMin;
-  return ((ccPerMin * 60) / 1000) * (cfg.fuelFactor ?? 1);
+  return (ccPerMin * 60) / 1000;
 }
 
 export class SpeeduinoManager {
@@ -87,9 +86,8 @@ export class SpeeduinoManager {
     this.vssMode = null;
     this.iacAlgorithm = null;
     this.iacMaxSteps = null;
-    // Vazão do bico (cc/min) e correção do consumo — das Configurações do app.
+    // Vazão do bico (cc/min) — das Configurações do app (calibrada no posto).
     this.injFlowCcMin = null;
-    this.fuelFactor = 1;
   }
 
   /** port: porta já autorizada (reconexão); sem ela, abre o seletor. */

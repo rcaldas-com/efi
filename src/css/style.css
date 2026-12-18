@@ -2,11 +2,25 @@
   box-sizing: border-box;
 }
 
+:root {
+  --bg: #1a1a2e;
+  --bar: #12172a;
+  --card: #1e2540;
+  --line: #2a3a5c;
+  --text: #eeeeee;
+  --muted: rgba(255, 255, 255, 0.6);
+  --faint: rgba(255, 255, 255, 0.45);
+  --blue: #2196f3;
+  --red: #f44336;
+  --green: #4caf50;
+  --amber: #ffc107;
+}
+
 html, body {
   margin: 0;
   padding: 0;
   height: 100%;
-  background: #1a1a2e;
+  background: var(--bg);
   overflow: hidden;
   font-family: system-ui, sans-serif;
 }
@@ -14,6 +28,23 @@ html, body {
 body {
   display: flex;
   flex-direction: column;
+}
+
+/* Ícones SVG de traço: herdam a cor do texto; .fill = parte preenchida. */
+.ic {
+  width: 1em;
+  height: 1em;
+  flex: 0 0 auto;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.ic .fill {
+  fill: currentColor;
+  stroke: none;
 }
 
 /* Área de conteúdo (gráfico/dashboard) — ocupa tudo o que sobra acima da
@@ -43,18 +74,16 @@ body {
   display: none;
 }
 
-/* Barra inferior discreta — mesmo papel da barra do APK: layout normal
-   (reserva a própria altura, não flutua por cima do conteúdo), só o
-   essencial pra dirigir com o app aberto. */
+/* ---- Barra inferior: a tela de dirigir, lida de longe ---- */
 #bottom-bar {
   flex: 0 0 auto;
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 0 8px;
-  height: 64px;
-  background: #12172a;
-  border-top: 1px solid #2a3a5c;
+  gap: 4px;
+  padding: 0 6px;
+  height: 68px;
+  background: var(--bar);
+  border-top: 1px solid var(--line);
   color: #fff;
 }
 
@@ -63,31 +92,104 @@ body {
 }
 
 .bar-btn {
-  min-width: 56px;
-  height: 54px;
-  padding: 0 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 58px;
+  height: 58px;
+  padding: 0 10px;
   border: none;
-  border-radius: 6px;
+  border-radius: 10px;
   background: transparent;
-  color: rgba(255, 255, 255, 0.75);
-  font-size: 28px;
+  color: rgba(255, 255, 255, 0.8);
+  font-size: 32px;
   font-weight: bold;
   cursor: pointer;
 }
 
 .bar-btn:active {
-  background: rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.bar-btn[hidden] {
+  display: none;
+}
+
+/* REC: círculo vermelho; gravando vira quadrado (parar) com fundo. */
+.bar-btn.rec {
+  color: var(--red);
+}
+
+.bar-btn.rec.recording {
+  background: rgba(244, 67, 54, 0.18);
 }
 
 #btn-pause-log {
-  color: #ff5252;
-  font-size: 22px;
+  color: var(--amber);
+  font-size: 28px;
+}
+
+.bar-rec-time {
+  font-size: 18px;
+  font-weight: bold;
+  font-variant-numeric: tabular-nums;
+  color: var(--red);
+}
+
+.bar-rec-time[hidden] {
+  display: none;
+}
+
+.bar-rec-time.paused {
+  color: var(--amber);
 }
 
 .bar-voltage {
   font-size: 20px;
-  color: rgba(255, 255, 255, 0.75);
-  padding: 0 8px;
+  color: rgba(255, 255, 255, 0.8);
+  padding: 0 6px;
+}
+
+/* ECU / OBD: bolinha verde (conectado), amarela piscando (reconectando),
+   cinza (desligado). Tocar abre o menu. */
+#bar-links {
+  display: flex;
+  gap: 6px;
+}
+
+.link-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(255, 255, 255, 0.8);
+  font-size: 15px;
+  font-weight: bold;
+  cursor: pointer;
+}
+
+.link-chip[hidden] {
+  display: none;
+}
+
+.dot {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: #666;
+}
+
+[data-state="on"] .dot,
+.status[data-state="on"]::before { background: var(--green); }
+[data-state="busy"] .dot,
+.status[data-state="busy"]::before { background: var(--amber); animation: blink 1s infinite; }
+[data-state="error"] .dot,
+.status[data-state="error"]::before { background: var(--red); }
+
+@keyframes blink {
+  50% { opacity: 0.25; }
 }
 
 /* Alertas — tarjas encostadas em cima da barra inferior, sobre qualquer
@@ -109,135 +211,324 @@ body {
 }
 
 .alert-item {
-  padding: 8px 12px;
-  border-radius: 6px;
+  padding: 10px 14px;
+  border-radius: 8px;
   background: rgba(244, 67, 54, 0.92);
   color: #fff;
   font-weight: bold;
-  font-size: 14px;
+  font-size: 18px;
   text-align: center;
 }
 
-/* Painel de configurações — tela cheia, mesmo papel do ScrollView do APK. */
+/* ---- Menu: tela cheia, cartões com ícone, letra e botões grandes ---- */
 #settings-panel {
   position: fixed;
   inset: 0;
   z-index: 20;
-  background: #1a1a2e;
-  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 17px;
 }
 
-#settings-content {
-  max-width: 420px;
-  margin: 0 auto;
-  padding: 24px 20px 40px;
-  color: #eeeeee;
+#settings-panel[hidden] {
+  display: none;
 }
 
-#settings-content h2 {
-  font-size: 22px;
-  margin: 0 0 20px;
-}
-
-#settings-content section {
-  margin-bottom: 24px;
-  padding-bottom: 20px;
-  border-bottom: 1px solid #2a3a5c;
-}
-
-#settings-content h3 {
-  font-size: 15px;
-  color: #eeeeee;
-  margin: 0 0 12px;
-}
-
-.settings-row {
+#settings-header {
+  flex: 0 0 auto;
   display: flex;
   align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-  margin-bottom: 10px;
-  font-size: 13px;
-  color: rgba(255, 255, 255, 0.7);
-}
-
-#settings-content label {
-  display: flex;
   justify-content: space-between;
+  padding: 8px 8px 8px 20px;
+  background: var(--bar);
+  border-bottom: 1px solid var(--line);
+}
+
+#settings-header h2 {
+  margin: 0;
+  font-size: 22px;
+}
+
+.icon-btn {
+  display: inline-flex;
   align-items: center;
-  gap: 12px;
-  font-size: 13px;
-  color: rgba(255, 255, 255, 0.7);
-  margin-bottom: 10px;
-}
-
-#settings-content .settings-hint {
-  margin: -4px 0 10px;
-  font-size: 12px;
-  line-height: 1.4;
-  color: rgba(255, 255, 255, 0.45);
-}
-
-#settings-content input {
-  width: 100px;
-  padding: 6px 8px;
-  border: 1px solid #2a3a5c;
-  border-radius: 4px;
-  background: #0f1626;
-  color: #eeeeee;
-  font-size: 14px;
-  text-align: center;
-}
-
-#settings-content button {
-  padding: 8px 16px;
+  justify-content: center;
+  width: 58px;
+  height: 58px;
   border: none;
-  border-radius: 6px;
-  background: #2196f3;
-  color: #fff;
-  font-size: 14px;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text);
+  font-size: 30px;
   cursor: pointer;
 }
 
-#settings-content button:disabled {
+.icon-btn:active {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+#settings-content {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  width: 100%;
+  max-width: 520px;
+  margin: 0 auto;
+  padding: 14px 14px 40px;
+}
+
+.card {
+  margin-bottom: 14px;
+  padding: 16px;
+  border-radius: 14px;
+  background: var(--card);
+}
+
+.card[hidden] {
+  display: none;
+}
+
+.card h3 {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 14px;
+  font-size: 20px;
+}
+
+.card h3 .ic {
+  font-size: 24px;
+  color: var(--blue);
+}
+
+.card h3 .ic .fill {
+  fill: var(--red);
+}
+
+.btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 54px;
+  margin: 10px 0 0;
+  padding: 0 16px;
+  border: none;
+  border-radius: 12px;
+  background: var(--blue);
+  color: #fff;
+  font-size: 18px;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.btn[hidden] {
+  display: none;
+}
+
+.btn .ic {
+  font-size: 22px;
+}
+
+.btn:active {
+  filter: brightness(1.15);
+}
+
+.btn:disabled {
   background: #555;
   cursor: not-allowed;
 }
 
-#settings-content a.link-btn {
-  display: inline-block;
-  padding: 8px 16px;
-  border-radius: 6px;
-  background: #2196f3;
-  color: #fff;
-  font-size: 14px;
-  text-decoration: none;
+.btn.secondary {
+  background: rgba(255, 255, 255, 0.1);
 }
 
-#btn-disconnect,
-#btn-disconnect-speeduino,
-#btn-log-stop {
-  background: #f44336;
+.btn.danger {
+  background: var(--red);
 }
 
-#btn-close-settings {
+.btn.danger-outline {
   background: transparent;
-  color: #888;
+  border: 2px solid var(--red);
+  color: #ff8a80;
 }
 
-#log-status {
-  display: block;
-  margin-top: 8px;
-  font-size: 12px;
-  color: rgba(255, 255, 255, 0.6);
+.btn.rec-btn {
+  min-height: 64px;
+  background: var(--red);
+  font-size: 20px;
 }
 
-/* Logs gravados no celular: um por linha, nome e botões */
+.btn.rec-btn .ic {
+  font-size: 26px;
+  color: #fff;
+}
+
+/* Conexões: nome grande, status com bolinha, botão inteiro. */
+.device + .device {
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+
+.device-head {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.device-name {
+  font-size: 19px;
+  font-weight: 600;
+}
+
+.status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 16px;
+  color: var(--muted);
+}
+
+.status::before {
+  content: '';
+  flex: 0 0 auto;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #666;
+}
+
+/* Log gravando: tempo grande + pausar/parar lado a lado. */
+.log-recording {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  align-items: center;
+}
+
+.log-recording[hidden] {
+  display: none;
+}
+
+.log-recording .btn {
+  margin: 0;
+}
+
+.log-time {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  font-size: 34px;
+  font-weight: bold;
+  font-variant-numeric: tabular-nums;
+  color: var(--red);
+}
+
+.log-time::before {
+  content: '';
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--red);
+  animation: blink 1.2s infinite;
+}
+
+.log-recording.paused .log-time {
+  color: var(--amber);
+}
+
+.log-recording.paused .log-time::before {
+  background: var(--amber);
+  animation: none;
+}
+
+/* Logs no aparelho: nome e tamanho, baixar/apagar com ícone. */
 #device-logs {
-  margin-top: 12px;
+  margin-top: 14px;
 }
 
-#device-logs .settings-row span {
-  flex: 1 1 100%;
+#device-logs[hidden] {
+  display: none;
+}
+
+.log-file {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+}
+
+.log-file-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 15px;
   word-break: break-all;
+}
+
+.log-file-name small {
+  display: block;
+  color: var(--faint);
+}
+
+.log-file .icon-btn {
+  width: 52px;
+  height: 52px;
+  font-size: 26px;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.log-file .icon-btn.del {
+  color: #ff8a80;
+}
+
+/* Campos: rótulo à esquerda, valor grande à direita. */
+.field {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin: 12px 0 0;
+  font-size: 17px;
+  color: var(--muted);
+}
+
+.field input {
+  flex: 0 0 auto;
+  width: 110px;
+  height: 50px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #0f1626;
+  color: var(--text);
+  font-size: 20px;
+  text-align: center;
+}
+
+.hint {
+  display: block;
+  margin: 8px 0 0;
+  font-size: 14px;
+  line-height: 1.45;
+  color: var(--faint);
+}
+
+.hint:empty {
+  display: none;
+}
+
+.trip-summary {
+  margin: 14px 0 0;
+  padding: 12px;
+  border-radius: 10px;
+  background: rgba(0, 0, 0, 0.2);
+  font-size: 17px;
+  line-height: 1.4;
 }

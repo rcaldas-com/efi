@@ -51,3 +51,14 @@ test('calibração: app somou 30 L, couberam 33 L → correção ×1,1', () => {
   trip.scaleLiters(1.1);
   assert.ok(Math.abs(trip.liters - 33) < 1e-12);
 });
+
+test('calibração da distância: app contou 104,4 km, hodômetro 100 → 95,8%', () => {
+  const f = calibratedFactor(1, 100, 104.4);
+  assert.ok(Math.abs(f - 100 / 104.4) < 1e-12);
+  const trip = new FuelTrip('t', memStorage());
+  trip.km = 104.4;
+  trip.liters = 10;
+  trip.scaleKm(f);
+  assert.ok(Math.abs(trip.km - 100) < 1e-9);
+  assert.ok(Math.abs(trip.avgKml - 10) < 1e-9);
+});

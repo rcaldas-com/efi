@@ -21,89 +21,111 @@
        normal (não sobrepõe o gráfico/dashboard), só o essencial pra dirigir
        com o app aberto. O resto (conexões, alertas, log) fica em
        Configurações. -->
+  <!-- Barra inferior — a tela de dirigir: o que se usa com o celular preso
+       no painel, de longe. Ícones grandes; REC grava sem abrir o menu;
+       ECU/OBD mostram de relance se a conexão está viva. -->
   <div id="bottom-bar">
-    <button id="btn-settings" class="bar-btn" title="Configurações">☰</button>
+    <button id="btn-settings" class="bar-btn" title="Menu" aria-label="Menu"><svg viewBox="0 0 24 24" class="ic"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
+    <div id="bar-links">
+      <span id="chip-ecu" class="link-chip" data-state="off" hidden><i class="dot"></i>ECU</span>
+      <span id="chip-obd" class="link-chip" data-state="off" hidden><i class="dot"></i>OBD</span>
+    </div>
     <div class="bar-spacer"></div>
     <span id="bar-voltage" class="bar-voltage"></span>
-    <button id="btn-pause-log" class="bar-btn" hidden title="Pausar/retomar log">II</button>
-    <button id="btn-toggle-screen" class="bar-btn" title="Alternar tela">⚙</button>
+    <span id="bar-rec-time" class="bar-rec-time" hidden></span>
+    <button id="btn-pause-log" class="bar-btn" hidden title="Pausar/continuar log" aria-label="Pausar log"><svg viewBox="0 0 24 24" class="ic"><rect x="6" y="5" width="4" height="14" rx="1" class="fill"/><rect x="14" y="5" width="4" height="14" rx="1" class="fill"/></svg></button>
+    <button id="btn-bar-rec" class="bar-btn rec" title="Gravar log" aria-label="Gravar log"><svg viewBox="0 0 24 24" class="ic"><circle cx="12" cy="12" r="7" class="fill"/></svg></button>
+    <button id="btn-toggle-screen" class="bar-btn" title="Alternar tela" aria-label="Alternar tela"></button>
   </div>
 
   <div id="settings-panel" hidden>
+    <header id="settings-header">
+      <h2>Menu</h2>
+      <button id="btn-close-settings" class="icon-btn" aria-label="Fechar"><svg viewBox="0 0 24 24" class="ic"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    </header>
     <div id="settings-content">
-      <h2>Configurações</h2>
 
-      <section>
-        <h3>Conexões</h3>
-        <div class="settings-row">
-          <span id="status">Desconectado</span>
-          <button id="btn-connect">Conectar ELM327</button>
-          <button id="btn-disconnect" hidden>Desconectar</button>
+      <section class="card">
+        <h3><svg viewBox="0 0 24 24" class="ic"><path d="M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4"/></svg>Conexões</h3>
+        <div class="device">
+          <div class="device-head">
+            <span class="device-name">Speeduino</span>
+            <span id="status-speeduino" class="status" data-state="off">Desconectada</span>
+          </div>
+          <button id="btn-connect-speeduino" class="btn primary"><svg viewBox="0 0 24 24" class="ic"><path d="M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4"/></svg>Conectar</button>
+          <button id="btn-disconnect-speeduino" class="btn danger-outline" hidden>Desconectar</button>
         </div>
-        <div class="settings-row">
-          <span id="status-speeduino">Speeduino desconectada</span>
-          <button id="btn-connect-speeduino">Conectar Speeduino</button>
-          <button id="btn-disconnect-speeduino" hidden>Desconectar</button>
+        <div class="device">
+          <div class="device-head">
+            <span class="device-name">OBD2 (ELM327)</span>
+            <span id="status" class="status" data-state="off">Desconectado</span>
+          </div>
+          <button id="btn-connect" class="btn primary"><svg viewBox="0 0 24 24" class="ic"><path d="M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4"/></svg>Conectar</button>
+          <button id="btn-disconnect" class="btn danger-outline" hidden>Desconectar</button>
         </div>
       </section>
 
-      <section>
-        <h3>Alertas</h3>
-        <label>Tensão mínima (V)
-          <input id="cfg-voltage-min" type="number" step="0.1" inputmode="decimal">
-        </label>
-        <label>Histerese tensão (V)
-          <input id="cfg-voltage-hyst" type="number" step="0.1" inputmode="decimal">
-        </label>
-        <label>Temperatura máxima (°C)
-          <input id="cfg-temp-max" type="number" step="1" inputmode="decimal">
-        </label>
-        <label>Histerese temperatura (°C)
-          <input id="cfg-temp-hyst" type="number" step="1" inputmode="decimal">
-        </label>
-        <button id="btn-save-alerts">Salvar</button>
-      </section>
-
-      <section>
-        <h3>Consumo</h3>
-        <label>Vazão do bico (lb/h)
-          <input id="cfg-inj-flow" type="number" step="0.1" min="0" inputmode="decimal" placeholder="ex.: 19">
-        </label>
-        <p class="settings-hint" id="inj-flow-hint">Aparece no painel quando a tune tem VSS. A Speeduino não guarda
-          a vazão do bico (no TunerStudio fica no vehicle.properties).</p>
-        <label>Correção do consumo (%)
-          <input id="cfg-fuel-factor" type="number" step="0.1" min="1" inputmode="decimal">
-        </label>
-        <div class="settings-row"><span id="trip-summary"></span></div>
-        <div class="settings-row">
-          <button id="btn-trip-reset">Zerar média (tanque cheio)</button>
+      <section class="card">
+        <h3><svg viewBox="0 0 24 24" class="ic"><circle cx="12" cy="12" r="7" class="fill"/></svg>Log (.msl)</h3>
+        <button id="btn-log-start" class="btn rec-btn"><svg viewBox="0 0 24 24" class="ic"><circle cx="12" cy="12" r="7" class="fill"/></svg>Gravar log</button>
+        <div id="log-recording" class="log-recording" hidden>
+          <span id="log-time" class="log-time">00:00</span>
+          <button id="btn-log-pause" class="btn secondary"><svg viewBox="0 0 24 24" class="ic"><rect x="6" y="5" width="4" height="14" rx="1" class="fill"/><rect x="14" y="5" width="4" height="14" rx="1" class="fill"/></svg>Pausar</button>
+          <button id="btn-log-stop" class="btn danger"><svg viewBox="0 0 24 24" class="ic"><rect x="6" y="6" width="12" height="12" rx="2" class="fill"/></svg>Parar</button>
         </div>
-        <label>Litros que couberam ao reabastecer
-          <input id="cfg-trip-liters" type="number" step="0.01" min="0" inputmode="decimal">
-        </label>
-        <div class="settings-row">
-          <button id="btn-trip-calibrate">Calibrar</button>
-          <span id="trip-calibrate-status"></span>
-        </div>
-        <p class="settings-hint">Para calibrar: encha o tanque e zere a média (aqui ou tocando em MÉDIA no painel);
-          rode com o painel conectado; reabasteça até a mesma referência, digite os litros que couberam e toque em
-          Calibrar — a correção passa a fazer a média bater com o real (e zera de novo pra próxima medição).</p>
-      </section>
-
-      <section>
-        <h3>Log combinado (.msl)</h3>
-        <button id="btn-log-start">Gravar log</button>
-        <button id="btn-log-stop" hidden>Parar log</button>
-        <span id="log-status"></span>
+        <span id="log-status" class="hint"></span>
         <div id="device-logs" hidden></div>
       </section>
 
-      <section id="firmware-section">
-        <h3>Firmware da Speeduino</h3>
-        <a href="firmware.html" class="link-btn">Compilar, gravar e inventário</a>
+      <section class="card">
+        <h3><svg viewBox="0 0 24 24" class="ic"><path d="M5 21V5a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v16M3 21h14M5 10h10M15 8l3 2v8a1.5 1.5 0 0 0 3 0v-7l-2-3"/></svg>Consumo</h3>
+        <label class="field">Vazão do bico (lb/h)
+          <input id="cfg-inj-flow" type="number" step="0.1" min="0" inputmode="decimal" placeholder="ex.: 19">
+        </label>
+        <p class="hint" id="inj-flow-hint">Aparece no painel quando a tune tem VSS. A Speeduino não guarda
+          a vazão do bico (no TunerStudio fica no vehicle.properties).</p>
+        <label class="field">Correção da distância (%)
+          <input id="cfg-dist-factor" type="number" step="0.1" min="1" inputmode="decimal">
+        </label>
+        <p class="hint">Só para o consumo: a velocidade no painel continua a do VSS.</p>
+        <div id="trip-summary" class="trip-summary"></div>
+        <button id="btn-trip-reset" class="btn secondary"><svg viewBox="0 0 24 24" class="ic"><path d="M5 21V5a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v16M3 21h14M5 10h10M15 8l3 2v8a1.5 1.5 0 0 0 3 0v-7l-2-3"/></svg>Zerar média (tanque cheio)</button>
+        <label class="field">Litros que couberam ao reabastecer
+          <input id="cfg-trip-liters" type="number" step="0.01" min="0" inputmode="decimal">
+        </label>
+        <label class="field">Km rodados no hodômetro (opcional)
+          <input id="cfg-trip-km" type="number" step="0.1" min="0" inputmode="decimal">
+        </label>
+        <button id="btn-trip-calibrate" class="btn primary">Calibrar</button>
+        <span id="trip-calibrate-status" class="hint"></span>
+        <p class="hint">Encha o tanque e zere a média (aqui ou tocando em MÉDIA no painel), zerando junto o
+          hodômetro parcial do carro; rode com o painel conectado; reabasteça até a mesma referência, digite os litros
+          que couberam e os km do hodômetro e toque em Calibrar. Os litros ajustam a vazão do bico; os km, a correção
+          da distância. Vale só para o consumo mostrado no app (não mexe na tune) e a média zera para a próxima
+          medição.</p>
       </section>
 
-      <button id="btn-close-settings">Voltar</button>
+      <section class="card">
+        <h3><svg viewBox="0 0 24 24" class="ic"><path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 21h4"/></svg>Alertas</h3>
+        <label class="field">Tensão mínima (V)
+          <input id="cfg-voltage-min" type="number" step="0.1" inputmode="decimal">
+        </label>
+        <label class="field">Histerese tensão (V)
+          <input id="cfg-voltage-hyst" type="number" step="0.1" inputmode="decimal">
+        </label>
+        <label class="field">Temperatura máxima (°C)
+          <input id="cfg-temp-max" type="number" step="1" inputmode="decimal">
+        </label>
+        <label class="field">Histerese temperatura (°C)
+          <input id="cfg-temp-hyst" type="number" step="1" inputmode="decimal">
+        </label>
+        <button id="btn-save-alerts" class="btn primary">Salvar alertas</button>
+      </section>
+
+      <section id="firmware-section" class="card">
+        <h3><svg viewBox="0 0 24 24" class="ic"><rect x="7" y="7" width="10" height="10" rx="1.5"/><path d="M10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4"/></svg>Firmware da Speeduino</h3>
+        <a href="firmware.html" class="btn secondary">Compilar, gravar e inventário</a>
+      </section>
     </div>
   </div>
 

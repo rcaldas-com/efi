@@ -54,6 +54,12 @@ export class FuelTrip {
     this.save();
   }
 
+  /** Correção da distância mudou: km já somados na mesma proporção. */
+  scaleKm(factor) {
+    this.km *= factor;
+    this.save();
+  }
+
   save(now = Date.now()) {
     this._lastSave = now;
     try {
@@ -73,8 +79,9 @@ export class FuelTrip {
   }
 }
 
-/** Nova correção a partir do abastecimento: os litros que couberam no
- * tanque (real) contra os que o app somou (calculado com a correção atual). */
+/** Valor calibrado no posto: atual × real ÷ calculado. Serve pra vazão do
+ * bico (litros que couberam ÷ litros que o app somou) e pra correção da
+ * distância (km do hodômetro ÷ km que o app contou). */
 export function calibratedFactor(currentFactor, realLiters, computedLiters) {
   if (!(realLiters > 0) || !(computedLiters > 0)) return null;
   return currentFactor * (realLiters / computedLiters);

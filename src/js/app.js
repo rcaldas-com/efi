@@ -29,6 +29,10 @@ const els = {
   settingsPanel: document.getElementById('settings-panel'),
   barVoltage: document.getElementById('bar-voltage'),
   btnPauseLog: document.getElementById('btn-pause-log'),
+  btnBarRec: document.getElementById('btn-bar-rec'),
+  barRecTime: document.getElementById('bar-rec-time'),
+  chipEcu: document.getElementById('chip-ecu'),
+  chipObd: document.getElementById('chip-obd'),
   btnToggleScreen: document.getElementById('btn-toggle-screen'),
 
   btnConnect: document.getElementById('btn-connect'),
@@ -48,7 +52,8 @@ const els = {
   cfgTempHyst: document.getElementById('cfg-temp-hyst'),
   cfgInjFlow: document.getElementById('cfg-inj-flow'),
   injFlowHint: document.getElementById('inj-flow-hint'),
-  cfgFuelFactor: document.getElementById('cfg-fuel-factor'),
+  cfgDistFactor: document.getElementById('cfg-dist-factor'),
+  cfgTripKm: document.getElementById('cfg-trip-km'),
   tripSummary: document.getElementById('trip-summary'),
   btnTripReset: document.getElementById('btn-trip-reset'),
   cfgTripLiters: document.getElementById('cfg-trip-liters'),
@@ -58,6 +63,9 @@ const els = {
 
   btnLogStart: document.getElementById('btn-log-start'),
   btnLogStop: document.getElementById('btn-log-stop'),
+  btnLogPause: document.getElementById('btn-log-pause'),
+  logRecording: document.getElementById('log-recording'),
+  logTime: document.getElementById('log-time'),
   logStatus: document.getElementById('log-status'),
   deviceLogs: document.getElementById('device-logs'),
   firmwareSection: document.getElementById('firmware-section'),
@@ -68,11 +76,21 @@ const speeduino = new SpeeduinoManager();
 // Vazão do bico pro consumo instantâneo — a Speeduino não guarda (no
 // TunerStudio fica no vehicle.properties do projeto), então fica aqui.
 // Em lb/h (como vem na especificação do bico); o cálculo usa cc/min.
+// A calibração no posto ajusta a própria vazão (não precisa bater com a
+// nominal do bico).
 const INJ_FLOW_KEY = 'efi.injFlowLbH';
-const FUEL_FACTOR_KEY = 'efi.fuelFactor';
+const DIST_FACTOR_KEY = 'efi.distFactor';
 let injFlowLbH = parseFloat(localStorage.getItem(INJ_FLOW_KEY)) || null;
+// Versão anterior guardava uma "correção do consumo" à parte: vira vazão.
+const oldFuelFactor = parseFloat(localStorage.getItem('efi.fuelFactor'));
+if (injFlowLbH && oldFuelFactor > 0 && oldFuelFactor !== 1) {
+  injFlowLbH *= oldFuelFactor;
+  localStorage.setItem(INJ_FLOW_KEY, String(injFlowLbH));
+}
+localStorage.removeItem('efi.fuelFactor');
 speeduino.injFlowCcMin = injFlowLbH ? injFlowLbH * CC_MIN_PER_LB_H : null;
-speeduino.fuelFactor = parseFloat(localStorage.getItem(FUEL_FACTOR_KEY)) || 1;
+// Distância do consumo = VSS × correção (hodômetro do carro ÷ VSS).
+let distFactor = parseFloat(localStorage.getItem(DIST_FACTOR_KEY)) || 1;
 // Consumo médio desde o último abastecimento.
 const fuelTrip = new FuelTrip();
 const chart = new LambdaChartView(els.chartCanvas);
@@ -90,12 +108,27 @@ let speeduinoPolling = false;
 let speeduinoPollTimer = null;
 let lastSpeeduinoData = null;
 
-function setStatus(text) {
+// Ícones (mesmo traço dos do HTML) pros botões que trocam de estado.
+const ICONS = {
+  rec: '<svg viewBox="0 0 24 24" class="ic"><circle cx="12" cy="12" r="7" class="fill"/></svg>',
+  stop: '<svg viewBox="0 0 24 24" class="ic"><rect x="6" y="6" width="12" height="12" rx="2" class="fill"/></svg>',
+  pause: '<svg viewBox="0 0 24 24" class="ic"><rect x="6" y="5" width="4" height="14" rx="1" class="fill"/><rect x="14" y="5" width="4" height="14" rx="1" class="fill"/></svg>',
+  play: '<svg viewBox="0 0 24 24" class="ic"><path d="M8 5l11 7-11 7z" class="fill"/></svg>',
+  gauge: '<svg viewBox="0 0 24 24" class="ic"><path d="M4.5 17a8.5 8.5 0 1 1 15 0"/><path d="M12 13l4-5"/><circle cx="12" cy="13" r="1.4" class="fill"/></svg>',
+  download: '<svg viewBox="0 0 24 24" class="ic"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>',
+  trash: '<svg viewBox="0 0 24 24" class="ic"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/></svg>',
+};
+
+// state: 'on' | 'busy' | 'off' | 'error' (bolinha colorida no menu); sem
+// state, mantém o que updateConnectButtons() decidiu.
+function setStatus(text, state) {
   els.status.textContent = text;
+  if (state) els.status.dataset.state = state;
 }
 
-function setSpeeduinoStatus(text) {
+function setSpeeduinoStatus(text, state) {
   els.statusSpeeduino.textContent = text;
+  if (state) els.statusSpeeduino.dataset.state = state;
 }
 
 function setBatteryVoltage(v) {
@@ -126,6 +159,16 @@ function updateConnectButtons() {
   els.btnConnectSpeeduino.hidden = sdOn;
   els.btnConnectSpeeduino.disabled = false;
   els.btnDisconnectSpeeduino.hidden = !sdOn;
+
+  // Bolinhas: verde conectado, amarela reconectando, cinza desligado — no
+  // menu e na barra (ECU sempre; OBD só se estiver em uso).
+  const linkState = (link) => (link.up ? 'on' : link.wanted ? 'busy' : 'off');
+  els.statusSpeeduino.dataset.state = linkState(speeduinoLink);
+  els.status.dataset.state = linkState(elmLink);
+  els.chipEcu.dataset.state = linkState(speeduinoLink);
+  els.chipEcu.hidden = false;
+  els.chipObd.dataset.state = linkState(elmLink);
+  els.chipObd.hidden = !elmOn;
 }
 
 const elmLink = new DeviceLink({
@@ -153,7 +196,7 @@ async function connect() {
     await elmLink.connectNew();
   } catch (e) {
     console.error(e);
-    setStatus('Falha ao conectar: ' + (e.message || e));
+    setStatus('Falha ao conectar: ' + (e.message || e), 'error');
     els.btnConnect.disabled = false;
   }
 }
@@ -299,7 +342,7 @@ async function connectSpeeduino() {
     await speeduinoLink.connectNew();
   } catch (e) {
     console.error(e);
-    setSpeeduinoStatus('Falha ao conectar: ' + (e.message || e));
+    setSpeeduinoStatus('Falha ao conectar: ' + (e.message || e), 'error');
     els.btnConnectSpeeduino.disabled = false;
   }
 }
@@ -339,7 +382,7 @@ async function speeduinoPollLoop() {
     speeduinoLink.reportRead(ok);
     if (ok) {
       mslLogger.updateSpeeduino(data);
-      fuelTrip.add(data.fuelLph, data.vssKmh, data.timestamp);
+      fuelTrip.add(data.fuelLph, data.vssKmh != null ? data.vssKmh * distFactor : null, data.timestamp);
       dashboard.setTrip(fuelTrip);
       lastSpeeduinoData = data;
       dashboard.updateSpeeduinoData(data);
@@ -368,7 +411,9 @@ async function speeduinoPollLoop() {
 function applyScreen() {
   els.chartCanvas.hidden = screen !== 'lambda';
   els.dashboardCanvas.hidden = screen !== 'dashboard';
-  els.btnToggleScreen.textContent = screen === 'lambda' ? '⚙' : 'λ';
+  // Mostra a PRÓXIMA tela: painel (mostrador) em cima do gráfico, λ em cima do painel.
+  if (screen === 'lambda') els.btnToggleScreen.innerHTML = ICONS.gauge;
+  else els.btnToggleScreen.textContent = 'λ';
 }
 
 function toggleScreen() {
@@ -387,7 +432,6 @@ function openSettings() {
   els.cfgVoltageHyst.value = alertManager.voltageHysteresis;
   els.cfgTempMax.value = alertManager.tempMax;
   els.cfgTempHyst.value = alertManager.tempHysteresis;
-  els.cfgInjFlow.value = injFlowLbH ?? '';
   renderFuelSettings();
   els.settingsPanel.hidden = false;
 }
@@ -408,10 +452,13 @@ function saveAlertSettings() {
 els.btnSettings.addEventListener('click', openSettings);
 els.btnCloseSettings.addEventListener('click', closeSettings);
 els.btnSaveAlerts.addEventListener('click', saveAlertSettings);
-// ---- Consumo: vazão, correção, média e calibração ----
+// ---- Consumo: vazão, correção da distância, média e calibração ----
+
+dashboard.distFactor = distFactor;
 
 function renderFuelSettings() {
-  els.cfgFuelFactor.value = (speeduino.fuelFactor * 100).toFixed(1);
+  els.cfgInjFlow.value = injFlowLbH != null ? Number(injFlowLbH.toFixed(2)) : '';
+  els.cfgDistFactor.value = (distFactor * 100).toFixed(1);
   els.injFlowHint.textContent = injFlowLbH
     ? `= ${(injFlowLbH * CC_MIN_PER_LB_H).toFixed(0)} cc/min. Aparece no painel quando a tune tem VSS.`
     : 'Aparece no painel quando a tune tem VSS. A Speeduino não guarda a vazão do bico (no TunerStudio fica no vehicle.properties).';
@@ -421,12 +468,24 @@ function renderFuelSettings() {
     (avg != null ? ` → ${avg.toFixed(2)} km/l` : '');
 }
 
-function setFuelFactor(f) {
-  const old = speeduino.fuelFactor;
-  speeduino.fuelFactor = f;
-  localStorage.setItem(FUEL_FACTOR_KEY, String(f));
-  // Litros já somados passam a valer com a correção nova.
-  fuelTrip.scaleLiters(f / old);
+/** Vazão nova: os litros já somados mudam na mesma proporção (média
+ * coerente com a vazão nova sem precisar zerar). */
+function setInjFlow(lbh) {
+  const old = injFlowLbH;
+  injFlowLbH = lbh > 0 ? lbh : null;
+  speeduino.injFlowCcMin = injFlowLbH ? injFlowLbH * CC_MIN_PER_LB_H : null;
+  if (injFlowLbH) localStorage.setItem(INJ_FLOW_KEY, String(injFlowLbH));
+  else localStorage.removeItem(INJ_FLOW_KEY);
+  if (old && injFlowLbH) fuelTrip.scaleLiters(injFlowLbH / old);
+  dashboard.setTrip(fuelTrip);
+}
+
+function setDistFactor(f) {
+  const old = distFactor;
+  distFactor = f;
+  localStorage.setItem(DIST_FACTOR_KEY, String(f));
+  fuelTrip.scaleKm(f / old);
+  dashboard.distFactor = f;
   dashboard.setTrip(fuelTrip);
 }
 
@@ -437,41 +496,52 @@ function resetTrip() {
 }
 
 els.cfgInjFlow.addEventListener('change', () => {
-  const v = parseFloat(els.cfgInjFlow.value);
-  injFlowLbH = v > 0 ? v : null;
-  speeduino.injFlowCcMin = injFlowLbH ? injFlowLbH * CC_MIN_PER_LB_H : null;
-  if (injFlowLbH) localStorage.setItem(INJ_FLOW_KEY, String(v));
-  else localStorage.removeItem(INJ_FLOW_KEY);
+  setInjFlow(parseFloat(els.cfgInjFlow.value));
   renderFuelSettings();
 });
 
-els.cfgFuelFactor.addEventListener('change', () => {
-  const pct = parseFloat(els.cfgFuelFactor.value);
-  if (pct > 0) setFuelFactor(pct / 100);
+els.cfgDistFactor.addEventListener('change', () => {
+  const pct = parseFloat(els.cfgDistFactor.value);
+  if (pct > 0) setDistFactor(pct / 100);
   renderFuelSettings();
 });
 
 els.btnTripReset.addEventListener('click', () => {
-  if (confirm('Zerar o consumo médio? Faça isso com o tanque cheio.')) resetTrip();
+  if (confirm('Zerar o consumo médio? Faça isso com o tanque cheio (e zere o hodômetro parcial do carro junto).')) resetTrip();
 });
 
+// No posto: litros que couberam → vazão do bico; km do hodômetro (bate com
+// o GPS) → correção da distância. Os dois juntos deixam o km/l instantâneo
+// e a média iguais ao real.
 els.btnTripCalibrate.addEventListener('click', () => {
-  const real = parseFloat(els.cfgTripLiters.value);
-  const f = calibratedFactor(speeduino.fuelFactor, real, fuelTrip.liters);
-  if (f == null) {
-    els.tripCalibrateStatus.textContent = 'Digite os litros e rode antes com a média zerada.';
+  const realL = parseFloat(els.cfgTripLiters.value);
+  const realKm = parseFloat(els.cfgTripKm.value);
+  const newFlow = injFlowLbH ? calibratedFactor(injFlowLbH, realL, fuelTrip.liters) : null;
+  if (newFlow == null) {
+    els.tripCalibrateStatus.textContent = injFlowLbH
+      ? 'Digite os litros e rode antes com a média zerada.'
+      : 'Defina antes a vazão do bico.';
     return;
   }
-  const computed = fuelTrip.liters;
-  const msg = `O app somou ${computed.toFixed(2)} L; couberam ${real.toFixed(2)} L.\n` +
-    `Correção ${(speeduino.fuelFactor * 100).toFixed(1)}% → ${(f * 100).toFixed(1)}%. ` +
-    'Aplicar e zerar a média pra próxima medição?';
-  if (!confirm(msg)) return;
-  const kml = fuelTrip.km / real;
-  setFuelFactor(f);
+  const newDist = realKm > 0 ? calibratedFactor(distFactor, realKm, fuelTrip.km) : null;
+  const lines = [
+    `Litros: o app somou ${fuelTrip.liters.toFixed(2)}, couberam ${realL.toFixed(2)}.`,
+    `Vazão do bico: ${injFlowLbH.toFixed(2)} → ${newFlow.toFixed(2)} lb/h.`,
+  ];
+  if (newDist != null) {
+    lines.push(`Km: o app contou ${fuelTrip.km.toFixed(1)}, hodômetro ${realKm.toFixed(1)}.`);
+    lines.push(`Correção da distância: ${(distFactor * 100).toFixed(1)}% → ${(newDist * 100).toFixed(1)}%.`);
+  }
+  lines.push('Aplicar e zerar a média pra próxima medição?');
+  if (!confirm(lines.join('\n'))) return;
+  const kmReal = newDist != null ? realKm : fuelTrip.km;
+  setInjFlow(newFlow);
+  if (newDist != null) setDistFactor(newDist);
   resetTrip();
   els.cfgTripLiters.value = '';
-  els.tripCalibrateStatus.textContent = `Calibrado: real ${kml.toFixed(2)} km/l, correção ${(f * 100).toFixed(1)}%.`;
+  els.cfgTripKm.value = '';
+  els.tripCalibrateStatus.textContent = `Calibrado: real ${(kmReal / realL).toFixed(2)} km/l; ` +
+    `bico ${newFlow.toFixed(2)} lb/h` + (newDist != null ? `, distância ${(newDist * 100).toFixed(1)}%.` : '.');
 });
 
 // Tocar em MÉDIA no painel = zerar (com confirmação).
@@ -481,19 +551,51 @@ dashboard.onReadoutTap = (key) => {
 
 // ---- Log ----
 
+function fmtElapsed(ms) {
+  const t = Math.floor(ms / 1000);
+  const h = Math.floor(t / 3600);
+  const mm = String(Math.floor((t % 3600) / 60)).padStart(2, '0');
+  const ss = String(t % 60).padStart(2, '0');
+  return h ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
+}
+
+let logClock = null;
+
+/** Estado do log no menu (botão grande de gravar / tempo + pausar + parar)
+ * e na barra (REC vira parar, tempo e pausa aparecem). */
 function updateLogUI() {
   const recording = mslLogger.isRecording();
   const paused = mslLogger.isPaused();
 
   els.btnLogStart.hidden = recording;
-  els.btnLogStop.hidden = !recording;
-  els.logStatus.textContent = recording ? (paused ? 'Log pausado' : 'Gravando log…') : '';
+  els.logRecording.hidden = !recording;
+  els.logRecording.classList.toggle('paused', paused);
+  els.btnLogPause.innerHTML = paused ? `${ICONS.play}Continuar` : `${ICONS.pause}Pausar`;
 
-  // Pausa/retoma fica na barra inferior, acessível em qualquer tela
-  // enquanto grava (mesmo botão único do APK, texto/cor trocam de estado).
+  els.btnBarRec.innerHTML = recording ? ICONS.stop : ICONS.rec;
+  els.btnBarRec.classList.toggle('recording', recording);
+  els.btnBarRec.title = recording ? 'Parar log' : 'Gravar log';
   els.btnPauseLog.hidden = !recording;
-  els.btnPauseLog.textContent = paused ? '►' : 'II';
-  els.btnPauseLog.style.color = paused ? '#81c784' : '#ff5252';
+  els.btnPauseLog.innerHTML = paused ? ICONS.play : ICONS.pause;
+  els.barRecTime.hidden = !recording;
+  els.barRecTime.classList.toggle('paused', paused);
+
+  if (recording && !logClock) logClock = setInterval(tickLogClock, 1000);
+  if (!recording && logClock) { clearInterval(logClock); logClock = null; }
+  tickLogClock();
+}
+
+function tickLogClock() {
+  if (!mslLogger.isRecording()) return;
+  const text = fmtElapsed(mslLogger.elapsedMs());
+  els.barRecTime.textContent = text;
+  els.logTime.textContent = mslLogger.isPaused() ? `${text} pausado` : text;
+}
+
+function togglePause() {
+  if (mslLogger.isPaused()) mslLogger.resume();
+  else mslLogger.pause();
+  updateLogUI();
 }
 
 // Log gravando quando a aba morreu: no celular (sem diálogo de arquivo, não
@@ -543,14 +645,24 @@ async function renderDeviceLogs() {
   els.deviceLogs.hidden = logs.length === 0;
   for (const log of logs) {
     const row = document.createElement('div');
-    row.className = 'settings-row';
-    const label = document.createElement('span');
-    label.textContent = `${log.name} (${(log.size / 1024).toFixed(0)} kB)`;
+    row.className = 'log-file';
+    const label = document.createElement('div');
+    label.className = 'log-file-name';
+    label.textContent = log.name;
+    const size = document.createElement('small');
+    size.textContent = `${(log.size / 1024).toFixed(0)} kB`;
+    label.appendChild(size);
     const btnGet = document.createElement('button');
-    btnGet.textContent = 'Baixar';
+    btnGet.className = 'icon-btn';
+    btnGet.title = 'Baixar';
+    btnGet.setAttribute('aria-label', `Baixar ${log.name}`);
+    btnGet.innerHTML = ICONS.download;
     btnGet.addEventListener('click', () => downloadDeviceLog(log.name));
     const btnDel = document.createElement('button');
-    btnDel.textContent = 'Apagar';
+    btnDel.className = 'icon-btn del';
+    btnDel.title = 'Apagar';
+    btnDel.setAttribute('aria-label', `Apagar ${log.name}`);
+    btnDel.innerHTML = ICONS.trash;
     btnDel.addEventListener('click', async () => {
       if (!confirm(`Apagar ${log.name} do aparelho?`)) return;
       await deleteDeviceLog(log.name);
@@ -563,11 +675,16 @@ async function renderDeviceLogs() {
 
 els.btnLogStart.addEventListener('click', startLog);
 els.btnLogStop.addEventListener('click', stopLog);
-els.btnPauseLog.addEventListener('click', () => {
-  if (mslLogger.isPaused()) mslLogger.resume();
-  else mslLogger.pause();
-  updateLogUI();
+els.btnPauseLog.addEventListener('click', togglePause);
+els.btnLogPause.addEventListener('click', togglePause);
+// REC da barra: grava sem abrir o menu; gravando, parar pede confirmação
+// (toque sem querer dirigindo não encerra o arquivo).
+els.btnBarRec.addEventListener('click', () => {
+  if (!mslLogger.isRecording()) startLog();
+  else if (confirm('Parar o log?')) stopLog();
 });
+els.chipEcu.addEventListener('click', openSettings);
+els.chipObd.addEventListener('click', openSettings);
 
 els.btnConnect.addEventListener('click', connect);
 els.btnDisconnect.addEventListener('click', disconnect);

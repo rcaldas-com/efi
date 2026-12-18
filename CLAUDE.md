@@ -77,14 +77,19 @@ O Chrome do Android tem WebSerial, mas só lista portas **Bluetooth**
 - **Consumo instantâneo** (`fuelFlowLph` em `speeduino.js`): a Speeduino não
   calcula; é o mesmo princípio do TunerStudio (duty × vazão × bicos), menos o
   tempo morto — `(PW1 − injOpen×batCorrection) × nSquirts × rpm/2 × bicos ×
-  vazão × correção`. A vazão do bico é configuração do app, em lb/h (×10,5 →
-  cc/min; no TS fica no `vehicle.properties`); km/l = média da velocidade /
-  média do L/h (~1,5s); parado mostra L/h.
+  vazão`. A vazão do bico é configuração do app, em lb/h (×10,5 → cc/min;
+  no TS fica no `vehicle.properties`), e é ela que a calibração ajusta (não
+  precisa bater com a nominal); km/l = média da velocidade × correção da
+  distância / média do L/h (~1,5s); parado mostra L/h.
 - **Consumo médio e calibração** (`fuelTrip.js`): km e litros somados desde o
   último "zerar" (tanque cheio), no localStorage; intervalo > 1s entre
-  leituras não soma (igual ao TS). Calibrar = litros que couberam no tanque ÷
-  litros que o app somou → nova correção (%). No painel, CONSUMO e MÉDIA ficam
-  no vão entre MAP e TPS; tocar em MÉDIA pede pra zerar.
+  leituras não soma (igual ao TS). Calibrar no posto: litros que couberam ÷
+  litros que o app somou → nova vazão do bico; km do hodômetro do carro (bate
+  com o GPS) ÷ km que o app contou → correção da distância, só do consumo (a
+  velocidade exibida continua a do VSS). No painel, CONSUMO e MÉDIA ficam no
+  vão entre MAP e TPS; tocar em MÉDIA pede pra zerar.
+- Barra inferior = tela de dirigir: REC grava sem abrir o menu (parar pede
+  confirmação), ECU/OBD com bolinha de estado. Menu em cartões com ícones.
 - `lambdaChart.js` — gráfico de lambda (sondas do OBD2).
 - `alerts.js` — `AlertManager`, só tensão baixa e água quente.
 - `mslLogger.js` — `MslLogger`, mesmas colunas/ordem (nomes do TunerStudio).

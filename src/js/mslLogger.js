@@ -211,6 +211,11 @@ export class MslLogger {
     return this._paused;
   }
 
+  /** Tempo desde o início da gravação (pausas incluídas, como o Time). */
+  elapsedMs() {
+    return this._recording ? Date.now() - this._startTime : 0;
+  }
+
   /** Pausa sem fechar o arquivo — o Time (relógio desde o start) continua
    * correndo, então uma pausa aparece no .msl como um salto no tempo entre
    * duas linhas, não como se o trecho nunca tivesse acontecido. Sem efeito
