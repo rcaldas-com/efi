@@ -19,6 +19,7 @@ import { MslLogger, listDeviceLogs, downloadDeviceLog, deleteDeviceLog } from '.
 import { FuelTrip, calibratedFactor, CC_MIN_PER_LB_H } from './fuelTrip.js';
 import { serialAvailable, bluetoothAvailable } from './usbSerial.js';
 import { DeviceLink } from './deviceLink.js';
+import { BackgroundKeeper } from './background.js';
 
 const POLL_INTERVAL_MS = 50; // igual ao Android — os PIDs/timeouts do ELM327 já controlam o ritmo real
 const ALERT_CHECK_INTERVAL_MS = 3000; // cadência lenta de voltagem/água na tela de lambda
@@ -72,6 +73,9 @@ const els = {
   logStatus: document.getElementById('log-status'),
   deviceLogs: document.getElementById('device-logs'),
   firmwareSection: document.getElementById('firmware-section'),
+  cfgBackground: document.getElementById('cfg-background'),
+  bgState: document.getElementById('bg-state'),
+  toast: document.getElementById('toast'),
 };
 
 const elm327 = new Elm327Manager();
@@ -444,7 +448,11 @@ function toggleScreen() {
   applyScreen();
 }
 
-els.btnToggleScreen.addEventListener('click', toggleScreen);
+els.btnToggleScreen.addEventListener('click', () => {
+  toggleScreen();
+  screenToggled = true;
+  syncBack();
+});
 applyScreen();
 
 // ---- Configurações (painel atrás do ☰) ----
@@ -455,7 +463,9 @@ function openSettings() {
   els.cfgTempMax.value = alertManager.tempMax;
   els.cfgTempHyst.value = alertManager.tempHysteresis;
   renderFuelSettings();
+  renderBackgroundState();
   els.settingsPanel.hidden = false;
+  syncBack();
 }
 
 function closeSettings() {
@@ -472,7 +482,7 @@ function saveAlertSettings() {
 }
 
 els.btnSettings.addEventListener('click', openSettings);
-els.btnCloseSettings.addEventListener('click', closeSettings);
+els.btnCloseSettings.addEventListener('click', () => { closeSettings(); syncBack(); });
 els.btnSaveAlerts.addEventListener('click', saveAlertSettings);
 // ---- Consumo: vazão, correção da distância, média e calibração ----
 
@@ -573,6 +583,12 @@ dashboard.onReadoutTap = (key) => {
 
 // ---- Log ----
 
+function fmtSize(bytes) {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} kB`;
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
 function fmtElapsed(ms) {
   const t = Math.floor(ms / 1000);
   const h = Math.floor(t / 3600);
@@ -637,8 +653,12 @@ async function startLog() {
   try {
     await mslLogger.start();
     localStorage.setItem(LOG_ACTIVE_KEY, '1');
+    if (mslLogger.storageMode() === 'memory') {
+      els.logStatus.textContent = 'Sem acesso ao armazenamento do aparelho: o log fica só na memória e se perde se o app fechar antes de parar.';
+    }
     updateLogUI();
     updateWakeLock();
+    syncBack();
   } catch (e) {
     // AbortError = usuário cancelou o diálogo "Salvar como" — não é erro.
     if (e.name !== 'AbortError') {
@@ -653,6 +673,7 @@ async function stopLog() {
   await mslLogger.stop();
   updateLogUI();
   updateWakeLock();
+  syncBack();
   if (!MslLogger.savesToChosenFile()) {
     els.logStatus.textContent = 'Log baixado (pasta Downloads). Fica também na lista abaixo.';
     renderDeviceLogs();
@@ -672,7 +693,7 @@ async function renderDeviceLogs() {
     label.className = 'log-file-name';
     label.textContent = log.name;
     const size = document.createElement('small');
-    size.textContent = `${(log.size / 1024).toFixed(0)} kB`;
+    size.textContent = fmtSize(log.size);
     label.appendChild(size);
     const btnGet = document.createElement('button');
     btnGet.className = 'icon-btn';
@@ -734,6 +755,8 @@ async function updateWakeLock() {
   // Conta também quem está reconectando: a tela apagar no meio piora tudo.
   const wanted = elmLink.up || elmLink.wanted || speeduinoLink.up || speeduinoLink.wanted ||
     mslLogger.isRecording();
+  keeper.set(wanted);
+  renderBackgroundState();
   if (!('wakeLock' in navigator)) return;
   if (wanted && !wakeLock && document.visibilityState === 'visible') {
     try {
@@ -748,17 +771,104 @@ async function updateWakeLock() {
   }
 }
 
+// ---- Segundo plano ----
+// Tom inaudível enquanto há conexão ou log (background.js): sem ele o Chrome
+// segura os timers da aba escondida e o Android congela o app com a tela
+// apagada. O áudio só pode começar num toque, então todo toque destrava.
+const BACKGROUND_KEY = 'efi.background';
+const keeper = new BackgroundKeeper();
+keeper.enabled = localStorage.getItem(BACKGROUND_KEY) !== '0';
+els.cfgBackground.checked = keeper.enabled;
+els.cfgBackground.disabled = !keeper.supported;
+els.cfgBackground.addEventListener('change', () => {
+  keeper.setEnabled(els.cfgBackground.checked);
+  localStorage.setItem(BACKGROUND_KEY, els.cfgBackground.checked ? '1' : '0');
+  renderBackgroundState();
+});
+document.addEventListener('pointerdown', () => keeper.unlock(), { capture: true });
+
+function renderBackgroundState() {
+  els.bgState.textContent = keeper.state;
+}
+
+let toastTimer = null;
+function toast(text, ms = 3000) {
+  els.toast.textContent = text;
+  els.toast.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { els.toast.hidden = true; }, ms);
+}
+
 // Saindo da frente: grava já o log pendente (a aba pode morrer lá atrás).
-// Voltando: se a leitura morreu enquanto estava atrás, reconecta.
+// Voltando: se a leitura morreu enquanto estava atrás, reconecta, e mostra
+// quanto o log andou lá atrás (é o teste de que o segundo plano funciona
+// neste aparelho: ~10 linhas/s com a Speeduino respondendo).
+let hiddenAt = null;
+let rowsAtHide = 0;
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden') {
     mslLogger.flush();
     fuelTrip.save();
+    hiddenAt = Date.now();
+    rowsAtHide = mslLogger.rowCount;
   } else {
     speeduinoLink.check();
     elmLink.check();
+    const away = hiddenAt ? Date.now() - hiddenAt : 0;
+    if (away > 5000 && mslLogger.isRecording()) {
+      const rows = mslLogger.rowCount - rowsAtHide;
+      const pct = Math.min(100, Math.round((rows / (away / 100)) * 100));
+      const msg = `Em segundo plano ${fmtElapsed(away)}: ${rows} linhas no log (${pct}% do esperado)`;
+      els.logStatus.textContent = msg;
+      toast(msg, 6000);
+    }
+    hiddenAt = null;
   }
   updateWakeLock();
+});
+
+// ---- Voltar (botão/gesto do Android, PWA instalado) ----
+// Sem entrada no histórico, o voltar fecha o app. Enquanto houver o que
+// desfazer (Configurações aberta, tela alternada) ou log gravando, fica UMA
+// entrada extra; o voltar consome ela e o popstate decide: fecha as
+// Configurações, volta pra tela anterior, ou — gravando — avisa e só deixa
+// sair num segundo voltar em até 3s. A entrada é criada dentro de um toque
+// (o Chrome pula no voltar entrada criada sem interação do usuário).
+let screenToggled = false;
+let backArmed = history.state?.efi === 1; // recarga em cima da entrada extra
+let ignorePops = 0;
+let exitWindow = null;
+
+function backNeeded() {
+  return !els.settingsPanel.hidden || screenToggled || (mslLogger.isRecording() && !exitWindow);
+}
+
+function syncBack() {
+  const needed = backNeeded();
+  if (needed && !backArmed) {
+    history.pushState({ efi: 1 }, '');
+    backArmed = true;
+  } else if (!needed && backArmed) {
+    backArmed = false;
+    ignorePops++;
+    history.back();
+  }
+}
+
+window.addEventListener('popstate', () => {
+  if (ignorePops > 0) { ignorePops--; return; }
+  backArmed = false;
+  if (!els.settingsPanel.hidden) {
+    closeSettings();
+  } else if (screenToggled) {
+    toggleScreen();
+    screenToggled = false;
+  } else if (mslLogger.isRecording()) {
+    toast('Gravando log — volte de novo para sair');
+    exitWindow = setTimeout(() => { exitWindow = null; syncBack(); }, 3000);
+    return;
+  }
+  syncBack();
 });
 
 // Dispositivos lembrados: reabre sem seletor (recarga da aba, app reaberto).

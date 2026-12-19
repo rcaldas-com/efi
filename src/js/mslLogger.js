@@ -18,11 +18,11 @@
 const TICK_MS = 100; // 10Hz, igual ao Android
 const SPEEDUINO_STALE_MS = 1000; // leitura mais velha que isso não vai pro log
 
-// No celular o log vai pro armazenamento do site (OPFS) a cada FLUSH_MS, não
+// No celular o log vai pro armazenamento do site (OPFS) a cada FLUSH_MS (1s), não
 // só no fim: a aba pode morrer no meio (bateria, celular matou o Chrome) e o
 // que já foi gravado continua lá pra baixar depois — o mesmo motivo do
 // fsync periódico do MslLogger.java.
-const FLUSH_MS = 5000;
+const FLUSH_MS = 1000;
 const DEVICE_LOG_DIR = 'logs';
 
 // Nomes batidos contra um log .msl exportado direto do TunerStudio (sem
@@ -96,10 +96,52 @@ export async function deleteDeviceLog(name) {
   await dir.removeEntry(name);
 }
 
+/** Arquivo do OPFS escrito pelo logWorker.js (createSyncAccessHandle). */
+class WorkerFile {
+  static async open(dirName, name) {
+    const f = new WorkerFile();
+    try {
+      await f._call({ op: 'open', dir: dirName, name });
+      return f;
+    } catch (e) {
+      f.worker.terminate();
+      throw e;
+    }
+  }
+
+  constructor() {
+    this.worker = new Worker(new URL('./logWorker.js', import.meta.url));
+    this.seq = 0;
+    this.waiting = new Map();
+    this.worker.onmessage = ({ data }) => {
+      const p = this.waiting.get(data.id);
+      this.waiting.delete(data.id);
+      if (data.ok) p?.resolve();
+      else p?.reject(new Error(data.error));
+    };
+  }
+
+  _call(msg) {
+    const id = ++this.seq;
+    return new Promise((resolve, reject) => {
+      this.waiting.set(id, { resolve, reject });
+      this.worker.postMessage({ id, ...msg });
+    });
+  }
+
+  append(text) { return this._call({ op: 'append', text }); }
+
+  async close() {
+    try { await this._call({ op: 'close' }); } finally { this.worker.terminate(); }
+  }
+}
+
 /** Destino do log no celular: arquivo no armazenamento privado do site,
- * acrescentado a cada FLUSH_MS. Se o navegador não deixar escrever lá, fica
- * só em memória (perde o log se a aba morrer, mas ainda grava). */
-class DeviceSink {
+ * acrescentado a cada FLUSH_MS. Escrita pelo worker (createSyncAccessHandle,
+ * o que o Chrome do Android tem); sem ele, createWritable (computador sem
+ * showSaveFilePicker); sem os dois, só em memória (perde o log se a aba
+ * morrer, mas ainda grava). */
+export class DeviceSink {
   static async create(name) {
     const sink = new DeviceSink(name);
     await sink._init();
@@ -108,31 +150,45 @@ class DeviceSink {
 
   constructor(name) {
     this.name = name;
-    this.handle = null;
+    this.file = null;     // WorkerFile
+    this.handle = null;   // FileSystemFileHandle (createWritable)
     this.memory = null;
+    this.mode = null;     // 'worker' | 'writable' | 'memory'
     this.pending = [];
     this.timer = null;
     this.chain = Promise.resolve();
+    this.bytes = 0;
   }
 
   async _init() {
     try {
-      const dir = await deviceLogDir(true);
-      this.handle = await dir.getFileHandle(this.name, { create: true });
-      // Testa a escrita já aqui: melhor cair pra memória agora do que
-      // descobrir no primeiro flush, com linhas já perdidas.
-      await (await this.handle.createWritable()).close();
-      // Pede pro navegador não limpar o armazenamento do site sozinho.
-      navigator.storage.persist?.().catch(() => {});
+      this.file = await WorkerFile.open(DEVICE_LOG_DIR, this.name);
+      this.mode = 'worker';
     } catch (e) {
-      console.warn('[MSL] sem armazenamento do site, log só em memória:', e);
-      this.handle = null;
-      this.memory = [];
+      console.warn('[MSL] sem createSyncAccessHandle, tentando createWritable:', e);
+      try {
+        const dir = await deviceLogDir(true);
+        this.handle = await dir.getFileHandle(this.name, { create: true });
+        // Testa a escrita já aqui: melhor cair pra memória agora do que
+        // descobrir no primeiro flush, com linhas já perdidas.
+        await (await this.handle.createWritable()).close();
+        this.mode = 'writable';
+      } catch (e2) {
+        console.warn('[MSL] sem armazenamento do site, log só em memória:', e2);
+        // não deixa um arquivo vazio na lista
+        if (this.handle) await (await deviceLogDir(false))?.removeEntry(this.name).catch(() => {});
+        this.handle = null;
+        this.memory = [];
+        this.mode = 'memory';
+      }
     }
+    // Pede pro navegador não limpar o armazenamento do site sozinho.
+    if (this.mode !== 'memory') navigator.storage.persist?.().catch(() => {});
     this.timer = setInterval(() => this._flush(), FLUSH_MS);
   }
 
   write(text) {
+    this.bytes += text.length;
     if (this.memory) this.memory.push(text);
     else this.pending.push(text);
   }
@@ -140,13 +196,17 @@ class DeviceSink {
   _flush() {
     this.chain = this.chain
       .then(async () => {
-        if (!this.handle || this.pending.length === 0) return;
+        if (this.pending.length === 0) return;
         const data = this.pending.join('');
         this.pending = [];
-        const size = (await this.handle.getFile()).size;
-        const w = await this.handle.createWritable({ keepExistingData: true });
-        await w.write({ type: 'write', position: size, data });
-        await w.close();
+        if (this.file) {
+          await this.file.append(data);
+        } else if (this.handle) {
+          const size = (await this.handle.getFile()).size;
+          const w = await this.handle.createWritable({ keepExistingData: true });
+          await w.write({ type: 'write', position: size, data });
+          await w.close();
+        }
       })
       .catch((e) => console.warn('[MSL] erro ao gravar no aparelho:', e));
     return this.chain;
@@ -155,6 +215,12 @@ class DeviceSink {
   async close() {
     clearInterval(this.timer);
     await this._flush();
+    if (this.file) {
+      await this.file.close();
+      this.file = null;
+      const dir = await deviceLogDir(false);
+      this.handle = await dir.getFileHandle(this.name);
+    }
     const blob = this.memory ? new Blob(this.memory) : await this.handle.getFile();
     downloadBlob(blob, this.name);
   }
@@ -168,6 +234,8 @@ export class MslLogger {
     this._paused = false;
     this._startTime = 0;
     this._timer = null;
+    // Linhas de dado gravadas (o diagnóstico de segundo plano compara com o tempo).
+    this.rowCount = 0;
 
     // Última leitura conhecida de cada fonte — atualizada pelos loops de
     // poll do ELM327 e da Speeduino, lida só pelo tick. Sem necessidade de
@@ -205,6 +273,12 @@ export class MslLogger {
    * depois disso, não os últimos 5s. */
   flush() {
     return this._deviceSink ? this._deviceSink._flush() : Promise.resolve();
+  }
+
+  /** Onde o log do celular está indo: 'worker' | 'writable' | 'memory'
+   * (null no computador, que grava no arquivo escolhido). */
+  storageMode() {
+    return this._deviceSink?.mode ?? null;
   }
 
   isPaused() {
@@ -261,6 +335,7 @@ export class MslLogger {
     }
 
     this._startTime = Date.now();
+    this.rowCount = 0;
     this._recording = true;
     this._paused = false;
     this._timer = setInterval(() => this._tick(), TICK_MS);
@@ -345,6 +420,7 @@ export class MslLogger {
       sd?.idleLoad != null ? String(sd.idleLoad) : '',
     ];
     const line = fields.join('\t') + '\n';
+    this.rowCount++;
 
     if (this._deviceSink) {
       this._deviceSink.write(line);

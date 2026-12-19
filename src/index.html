@@ -31,6 +31,7 @@
     <canvas id="chart"></canvas>
     <canvas id="dashboard" hidden></canvas>
     <div id="alert-banner" hidden></div>
+    <div id="toast" hidden></div>
   </div>
 
   <!-- Barra inferior mínima — mesmo papel da barra do APK: fica no layout
@@ -100,6 +101,11 @@
         </div>
         <span id="log-status" class="hint"></span>
         <div id="device-logs" hidden></div>
+        <label class="field check">Continuar em segundo plano
+          <input id="cfg-background" type="checkbox">
+        </label>
+        <p class="hint">Com outro app na frente ou a tela apagada, segue lendo a ECU, gravando o log e somando o
+          consumo (toca um tom inaudível para o celular não suspender o app). Experimental — <span id="bg-state"></span>.</p>
       </section>
 
       <section class="card">

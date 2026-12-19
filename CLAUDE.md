@@ -59,13 +59,34 @@ O Chrome do Android tem WebSerial, mas só lista portas **Bluetooth**
   Chrome 155+ que deixou de listar portas Bluetooth em alguns celulares
   — ainda não testado em aparelho.
 - **Log**: sem `showSaveFilePicker` no Android, o `.msl` vai pro
-  armazenamento privado do site (OPFS), acrescentado a cada 5s (a aba pode
+  armazenamento privado do site (OPFS), acrescentado a cada 1s (a aba pode
   morrer no meio), e é baixado ao parar. Os logs ficam listados em
-  Configurações (Baixar/Apagar) até serem apagados. Sem OPFS, fica em
-  memória.
+  Configurações (Baixar/Apagar) até serem apagados. A escrita é pelo
+  `logWorker.js` com `createSyncAccessHandle` (append + flush): o Chrome do
+  Android **não tem `createWritable`** no OPFS — até 12/2026 o log caía pra
+  memória e deixava um arquivo de 0 bytes. Reservas: `createWritable`
+  (computador), depois memória (com aviso na tela).
 - **Tela sempre ligada** (Wake Lock) enquanto houver conexão ou log: com a
   tela apagada o navegador suspende a aba e para poll e log. Só funciona com
-  o app na frente — diferente do lambda_android, que segue em segundo plano.
+  o app na frente.
+- **Segundo plano** (`background.js`, opção nas Configurações, ligada por
+  padrão): enquanto houver conexão ou log, toca pelo Web Audio um tom de
+  30 Hz a −60 dBFS — inaudível, mas acima do limiar de silêncio do Chrome,
+  então a página conta como "tocando áudio": sem throttling de timer, sem
+  congelar, saída de áudio segurando a CPU. Web Audio e não `<audio>` pra
+  não tomar o foco de áudio (pausaria a música). O áudio só começa num
+  toque (todo `pointerdown` destrava). **Experimental, não confirmado em
+  aparelho**: ao voltar pro app com log gravando, um aviso mostra quantas
+  linhas entraram enquanto estava atrás (% de ~10/s) — é o teste. Se não
+  bastar com a tela apagada, o próximo passo seria `<audio>` com Media
+  Session (notificação/serviço em primeiro plano do Chrome, mas pega o foco
+  de áudio) ou app nativo (lambda_android já segue em segundo plano).
+- **Voltar do Android** (PWA instalado): sem entrada no histórico o voltar
+  fecha o app. Enquanto houver Configurações aberta, tela alternada ou log
+  gravando, fica uma entrada extra (`syncBack`); o `popstate` fecha o menu,
+  volta pra tela anterior ou, gravando, avisa e só sai num 2º voltar em 3s.
+  A entrada é criada dentro de toque (o Chrome pula no voltar entrada sem
+  interação).
 - **PWA** (`manifest.webmanifest`, `sw.js`): instala e abre sem internet.
   Cache stale-while-revalidate: depois de um deploy, a 1ª abertura ainda é a
   versão anterior. Arquivo novo que precisa abrir offline desde a primeira

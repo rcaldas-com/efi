@@ -526,6 +526,33 @@ body {
   text-align: center;
 }
 
+.field.check input {
+  width: 28px;
+  height: 28px;
+  accent-color: var(--blue);
+}
+
+/* Aviso rápido no meio da tela (voltar com log gravando, retorno do segundo plano). */
+#toast {
+  position: absolute;
+  left: 50%;
+  top: 16px;
+  transform: translateX(-50%);
+  z-index: 6;
+  max-width: 90%;
+  padding: 10px 16px;
+  border-radius: 10px;
+  background: rgba(18, 23, 42, 0.95);
+  border: 1px solid var(--line);
+  color: var(--text);
+  font-size: 16px;
+  text-align: center;
+}
+
+#toast[hidden] {
+  display: none;
+}
+
 .hint {
   display: block;
   margin: 8px 0 0;
