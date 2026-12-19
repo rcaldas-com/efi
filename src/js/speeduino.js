@@ -256,6 +256,12 @@ export class SpeeduinoManager {
     data.iatC = this._u8(block, 6) - 40;
     data.coolantC = this._u8(block, 7) - 40;
     data.batteryV = this._u8(block, 9) * 0.1;
+    // syncLossCounter = U08, 3; egoCorrection/airCorrection/warmupEnrich =
+    // U08, 11/12/13, % (100 = sem correção) — as parcelas do gammaEnrich.
+    data.syncLossCount = this._u8(block, 3);
+    data.egoCorrPct = this._u8(block, 11);
+    data.airCorrPct = this._u8(block, 12);
+    data.warmupPct = this._u8(block, 13);
     data.afrNative = this._u8(block, 10) * 0.1;
     data.rpm = this._u16le(block, 14);
     // gammaEnrich = scalar, U16, 17.

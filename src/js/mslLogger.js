@@ -37,12 +37,22 @@ const COLUMN_NAMES = [
   'rpm/s', 'MAPdot', 'TPS DOT', 'DFCO', 'Engine', 'Accel Enrich',
   // Mesmo nome do TunerStudio ([Datalog] do .ini): passos ou %, conforme a válvula.
   'IAC value',
+  // Análise de mistura por célula e teste do BARO_LOAD_WEIGHT: Gair/Gwarm/Gego
+  // separam as correções dentro do Gammae, PW e bateria conferem o
+  // combustível comandado, Sync Loss # mostra falha de rotação. Advance
+  // _Current é o avanço que a Speeduino comanda — não contradiz o "sem ponto
+  // de ignição" do MslLogger.java, que é sobre o recuo da ECU original lido
+  // pelo OBD2 (KnockWatch, só faz sentido ao vivo). Nomes como o TunerStudio
+  // grava no .msl (o .ini diz "Advance (Current)"; o .msl sai "_Current",
+  // igual ao VE), conferidos num log real do Omega 2.2.
+  'Gair', 'Gwarm', 'Gego', 'PW', 'Battery V', 'Sync Loss #', 'Advance _Current',
 ];
 const COLUMN_UNITS = [
   's', 'rpm', 'kpa', '%', '', '', 'kpa', '%',
   '%', '%', 'O2', 'O2', 'O2', '%',
   'rpm/s', 'kpa/s', '%/s', '', 'bits', '%',
   '',
+  '%', '%', '%', 'ms', 'V', '', 'deg',
 ];
 
 /** Baixa um arquivo pelo navegador (no Android cai em Downloads). Tipo
@@ -418,6 +428,13 @@ export class MslLogger {
       sd?.engineStatus != null ? String(sd.engineStatus) : '',
       sd?.accelEnrichPct != null ? sd.accelEnrichPct.toFixed(0) : '',
       sd?.idleLoad != null ? String(sd.idleLoad) : '',
+      sd?.airCorrPct != null ? String(sd.airCorrPct) : '',
+      sd?.warmupPct != null ? String(sd.warmupPct) : '',
+      sd?.egoCorrPct != null ? String(sd.egoCorrPct) : '',
+      sd?.pw1Ms != null ? sd.pw1Ms.toFixed(3) : '',
+      sd?.batteryV != null ? sd.batteryV.toFixed(1) : '',
+      sd?.syncLossCount != null ? String(sd.syncLossCount) : '',
+      sd?.advanceDeg != null ? String(sd.advanceDeg) : '',
     ];
     const line = fields.join('\t') + '\n';
     this.rowCount++;
