@@ -8,7 +8,7 @@
 // Fica no localStorage (gravado a cada SAVE_MS e quando a aba sai da frente),
 // então sobrevive à aba recarregar e a dias entre um abastecimento e outro.
 const MAX_DT_MS = 1000;
-const SAVE_MS = 5000;
+const SAVE_MS = 1000;
 
 export class FuelTrip {
   constructor(storageKey = 'efi.fuelTrip', storage = globalThis.localStorage) {

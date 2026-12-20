@@ -21,55 +21,56 @@ function block() {
   return Uint8Array.from([0x00, ...och]);
 }
 
-function rowFor(data) {
-  const logger = new MslLogger();
-  const lines = [];
-  logger._deviceSink = { write: (l) => lines.push(l) };
-  logger._startTime = Date.now();
-  logger._recording = true;
-  logger.updateSpeeduino(data);
-  logger._writeRow();
-  return lines[0].replace(/\n$/, '').split('\t');
+/** Logger com o destino do celular trocado por um falso (sem OPFS). */
+async function withFakeSink(fn) {
+  const { DeviceSink } = await import('../src/js/mslLogger.js');
+  const orig = MslLogger.savesToChosenFile;
+  const create = DeviceSink.create;
+  const writes = [];
+  MslLogger.savesToChosenFile = () => false;
+  DeviceSink.create = async (name) => ({ name, write: (t) => writes.push(t), _flush() {}, mode: 'worker' });
+  try {
+    return await fn(writes);
+  } finally {
+    MslLogger.savesToChosenFile = orig;
+    DeviceSink.create = create;
+  }
+}
+
+async function record(data, { lambda2 = null } = {}) {
+  return withFakeSink(async (writes) => {
+    const logger = new MslLogger();
+    if (lambda2 != null) logger.updateObd2Lambda(0.95, lambda2);
+    await logger.start();
+    clearInterval(logger._timer);
+    logger.updateSpeeduino(data);
+    logger._writeRow();
+    const lines = writes.join('').split('\n');
+    return { logger, names: lines[3].split('\t'), units: lines[4].split('\t'), row: lines[5].split('\t') };
+  });
+}
+
+function parsed() {
+  const data = { timestamp: Date.now() };
+  new SpeeduinoManager()._parseBlock(block(), data);
+  return data;
 }
 
 test('as colunas novas saem do bloco com as escalas do .ini', async () => {
-  const m = new SpeeduinoManager();
-  const data = { timestamp: Date.now() };
-  m._parseBlock(block(), data);
+  const data = parsed();
   assert.equal(data.syncLossCount, 7);
   assert.equal(data.egoCorrPct, 97);
   assert.equal(data.airCorrPct, 102);
   assert.equal(data.warmupPct, 115);
   assert.equal(data.advanceDeg, -10);
 
-  // header: monta como o start() faz, sem diálogo nem OPFS
-  const header = [];
-  const logger = new MslLogger();
-  const orig = MslLogger.savesToChosenFile;
-  MslLogger.savesToChosenFile = () => false;
-  const { DeviceSink } = await import('../src/js/mslLogger.js');
-  const create = DeviceSink.create;
-  DeviceSink.create = async () => ({ write: (t) => header.push(t), mode: 'memory' });
-  try {
-    await logger.start();
-    clearInterval(logger._timer);
-  } finally {
-    MslLogger.savesToChosenFile = orig;
-    DeviceSink.create = create;
-  }
-  const lines = header.join('').split('\n');
-  const names = lines[3].split('\t');
-  const units = lines[4].split('\t');
+  const { names, units, row } = await record(data);
   assert.equal(names.length, units.length);
-
-  const row = rowFor(data);
   assert.equal(row.length, names.length);
   const col = (n) => row[names.indexOf(n)];
-  // as que já existiam continuam no lugar
   assert.equal(names[0], 'Time');
-  assert.equal(names[20], 'IAC value');
-  assert.deepEqual(names.slice(21), ['Gair', 'Gwarm', 'Gego', 'PW', 'Battery V', 'Sync Loss #', 'Advance _Current']);
-  assert.deepEqual(units.slice(21), ['%', '%', '%', 'ms', 'V', '', 'deg']);
+  assert.deepEqual(names.slice(-8), ['IAC value', 'Gair', 'Gwarm', 'Gego', 'PW', 'Battery V', 'Sync Loss #', 'Advance _Current']);
+  assert.deepEqual(units.slice(-7), ['%', '%', '%', 'ms', 'V', '', 'deg']);
   assert.equal(col('Gair'), '102');
   assert.equal(col('Gwarm'), '115');
   assert.equal(col('Gego'), '97');
@@ -78,4 +79,30 @@ test('as colunas novas saem do bloco com as escalas do .ini', async () => {
   assert.equal(col('Sync Loss #'), '7');
   assert.equal(col('Advance _Current'), '-10');
   assert.equal(col('RPM'), '3000');
+});
+
+test('Lambda2 só entra com a 2ª sonda lendo no início do log', async () => {
+  const sem = await record(parsed());
+  assert.ok(!sem.names.includes('Lambda2'));
+  const com = await record(parsed(), { lambda2: 0.98 });
+  assert.equal(com.names[12], 'Lambda2');
+  assert.equal(com.row[12], '0.980');
+  assert.equal(com.row.length, com.names.length);
+  assert.equal(com.names.length, sem.names.length + 1);
+});
+
+test('retomada: mesmo arquivo, sem cabeçalho novo, Time contínuo', async () => {
+  await withFakeSink(async (writes) => {
+    const logger = new MslLogger();
+    const start = Date.now() - 90_000; // começou há 1:30
+    await logger.resume({ name: '2026-12-20_10.00.00.msl', start, lambda2: false });
+    clearInterval(logger._timer);
+    assert.ok(logger.isRecording());
+    assert.deepEqual(logger.state(), { name: '2026-12-20_10.00.00.msl', start, lambda2: false });
+    logger.updateSpeeduino(parsed());
+    logger._writeRow();
+    assert.equal(writes.length, 1); // só a linha
+    const t = parseFloat(writes[0].split('\t')[0]);
+    assert.ok(t >= 90 && t < 92, `Time ${t}`);
+  });
 });

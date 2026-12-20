@@ -15,7 +15,7 @@ import { SpeeduinoManager } from './speeduino.js';
 import { LambdaChartView } from './lambdaChart.js';
 import { DashboardView } from './dashboard.js';
 import { AlertManager } from './alerts.js';
-import { MslLogger, listDeviceLogs, downloadDeviceLog, deleteDeviceLog } from './mslLogger.js';
+import { MslLogger, listDeviceLogs, downloadDeviceLog, deleteDeviceLog, deviceLogSize } from './mslLogger.js';
 import { FuelTrip, calibratedFactor, CC_MIN_PER_LB_H } from './fuelTrip.js';
 import { serialAvailable, bluetoothAvailable } from './usbSerial.js';
 import { DeviceLink } from './deviceLink.js';
@@ -349,7 +349,6 @@ const speeduinoLink = new DeviceLink({
     updateConnectButtons();
     startSpeeduinoPolling();
     updateWakeLock();
-    resumeLogAfterReload();
   },
   onDown: () => {
     stopSpeeduinoPolling();
@@ -636,25 +635,68 @@ function togglePause() {
   updateLogUI();
 }
 
-// Log gravando quando a aba morreu: no celular (sem diálogo de arquivo, não
-// precisa de toque) começa outro sozinho assim que a Speeduino volta. O
-// pedaço anterior fica na lista de logs do aparelho.
+// Log gravando quando o Android fechou o app (a tela do Chrome aparece e a
+// página abre do zero): no celular continua NO MESMO ARQUIVO assim que a
+// página abre, sem esperar a Speeduino (sem leitura, não sai linha) — o
+// Time segue do início original, então a parada vira um salto no Time.
+// O estado vai pro localStorage a cada flush (nome, início, Lambda2,
+// tamanho gravado, hora): na reabertura, arquivo menor que o já gravado é
+// avisado (diagnóstico do log que aparecia com 0 bytes).
 const LOG_ACTIVE_KEY = 'efi.logActive';
 
-function resumeLogAfterReload() {
+function saveLogState(extra = {}) {
+  let prev = {};
+  try { prev = JSON.parse(localStorage.getItem(LOG_ACTIVE_KEY)) || {}; } catch {}
+  localStorage.setItem(LOG_ACTIVE_KEY, JSON.stringify({ ...prev, ...mslLogger.state(), at: Date.now(), ...extra }));
+}
+
+mslLogger.onFlushed = (size) => { if (mslLogger.isRecording()) saveLogState({ size }); };
+
+async function resumeLogAfterReload() {
   if (mslLogger.isRecording() || MslLogger.savesToChosenFile()) return;
-  if (localStorage.getItem(LOG_ACTIVE_KEY) !== '1') return;
-  startLog().then(() => {
-    if (mslLogger.isRecording()) els.logStatus.textContent = 'Log retomado num arquivo novo (o anterior está na lista abaixo)';
-  });
+  const raw = localStorage.getItem(LOG_ACTIVE_KEY);
+  if (!raw) return;
+  let st = null;
+  try { st = JSON.parse(raw); } catch {}
+  const msgs = [];
+  if (st && typeof st === 'object' && st.name && st.start) {
+    const size = await deviceLogSize(st.name);
+    if (size == null) {
+      msgs.push(`⚠ o arquivo ${st.name} sumiu do aparelho`);
+    } else {
+      if (st.size && size < st.size) msgs.push(`⚠ o arquivo tem ${fmtSize(size)}, mas ${fmtSize(st.size)} já tinham sido gravados`);
+      try {
+        await mslLogger.resume(st);
+        saveLogState({ size });
+        const gap = st.at ? ` (parado ${fmtElapsed(Date.now() - st.at)})` : '';
+        msgs.unshift(`Log retomado no mesmo arquivo depois que o Android fechou o app${gap}`);
+      } catch (e) {
+        msgs.push(`⚠ não deu pra continuar ${st.name}: ${e.message}`);
+      }
+    }
+  }
+  if (!mslLogger.isRecording()) {
+    await startLog();
+    if (mslLogger.isRecording()) msgs.unshift('Log retomado num arquivo novo (o anterior está na lista)');
+  }
+  if (mslLogger.isRecording()) {
+    updateLogUI();
+    updateWakeLock();
+    if (keeper.enabled && keeper.supported) msgs.push('toque na tela para seguir em segundo plano');
+  }
+  const msg = msgs.join(' — ');
+  els.logStatus.textContent = msg;
+  toast(msg, 8000);
 }
 
 async function startLog() {
   try {
     await mslLogger.start();
-    localStorage.setItem(LOG_ACTIVE_KEY, '1');
+    saveLogState({ size: 0 });
     if (mslLogger.storageMode() === 'memory') {
-      els.logStatus.textContent = 'Sem acesso ao armazenamento do aparelho: o log fica só na memória e se perde se o app fechar antes de parar.';
+      const msg = 'Sem acesso ao armazenamento do aparelho: o log fica só na memória e se perde se o app fechar antes de parar.';
+      els.logStatus.textContent = msg;
+      toast(msg, 8000);
     }
     updateLogUI();
     updateWakeLock();
@@ -785,7 +827,9 @@ els.cfgBackground.addEventListener('change', () => {
   localStorage.setItem(BACKGROUND_KEY, els.cfgBackground.checked ? '1' : '0');
   renderBackgroundState();
 });
-document.addEventListener('pointerdown', () => keeper.unlock(), { capture: true });
+// Todo toque também arma o voltar (log retomado sem toque fica sem a entrada
+// extra no histórico até a primeira interação).
+document.addEventListener('pointerdown', () => { keeper.unlock(); syncBack(); }, { capture: true });
 
 function renderBackgroundState() {
   els.bgState.textContent = keeper.state;
@@ -799,6 +843,18 @@ function toast(text, ms = 3000) {
   toastTimer = setTimeout(() => { els.toast.hidden = true; }, ms);
 }
 
+// O Chrome avisa antes de congelar ou descartar a página: última chance de
+// gravar o log pendente e o consumo somado.
+function persistNow() {
+  mslLogger.flush();
+  fuelTrip.save();
+}
+document.addEventListener('freeze', persistNow);
+window.addEventListener('pagehide', persistNow);
+// Pede pro navegador não apagar o armazenamento do site (consumo somado,
+// calibração, logs) quando o aparelho fica sem espaço.
+navigator.storage?.persist?.().catch(() => {});
+
 // Saindo da frente: grava já o log pendente (a aba pode morrer lá atrás).
 // Voltando: se a leitura morreu enquanto estava atrás, reconecta, e mostra
 // quanto o log andou lá atrás (é o teste de que o segundo plano funciona
@@ -807,8 +863,7 @@ let hiddenAt = null;
 let rowsAtHide = 0;
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden') {
-    mslLogger.flush();
-    fuelTrip.save();
+    persistNow();
     hiddenAt = Date.now();
     rowsAtHide = mslLogger.rowCount;
   } else {
@@ -877,6 +932,7 @@ if (serialAvailable()) {
   speeduinoLink.restore();
   elmLink.restore();
 }
+resumeLogAfterReload();
 
 // ---- Firmware ----
 // A tela de firmware depende do backend local (/api/fw) e não vai pra

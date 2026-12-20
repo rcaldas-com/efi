@@ -4,7 +4,8 @@
 // de escrever em arquivo que o Chrome do Android tem (createWritable não
 // existe lá — por isso o log de 12/2026 ficou com 0 bytes) e só existe em
 // worker. Mensagens: {id, op:'open', dir, name} | {id, op:'append', text} |
-// {id, op:'close'}; resposta {id, ok, error?}.
+// {id, op:'close'}; resposta {id, ok, size?, error?} (size = tamanho do
+// arquivo depois do open/append, pro diagnóstico de arquivo que encolheu).
 let access = null;
 const encoder = new TextEncoder();
 
@@ -23,7 +24,7 @@ self.onmessage = async ({ data }) => {
       if (access) { access.flush(); access.close(); }
       access = null;
     }
-    self.postMessage({ id, ok: true });
+    self.postMessage({ id, ok: true, size: access ? access.getSize() : undefined });
   } catch (e) {
     self.postMessage({ id, ok: false, error: `${e.name}: ${e.message}` });
   }

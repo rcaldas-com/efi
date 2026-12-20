@@ -47,6 +47,11 @@ const COLUMN_NAMES = [
   // igual ao VE), conferidos num log real do Omega 2.2.
   'Gair', 'Gwarm', 'Gego', 'PW', 'Battery V', 'Sync Loss #', 'Advance _Current',
 ];
+// Lambda2 é a 2ª sonda do OBD2 (banco 2): só entra no arquivo se ela estiver
+// lendo quando o log começa. Coluna vazia em todo o arquivo travava leitor
+// de análise, e o ve_filter.py escolhe Lambda2 como referência só por ela
+// existir no cabeçalho — no Omega 2.2 (sem OBD2) ele pegaria a vazia.
+const LAMBDA2_COL = 12;
 const COLUMN_UNITS = [
   's', 'rpm', 'kpa', '%', '', '', 'kpa', '%',
   '%', '%', 'O2', 'O2', 'O2', '%',
@@ -69,6 +74,12 @@ export function downloadBlob(blob, name) {
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
+
+/** Cópia em memória antes de baixar: o arquivo do OPFS é um blob ligado ao
+ * disco, e baixar direto dele não é garantido no Chrome do Android. */
+async function memoryCopy(file) {
+  return new Blob([await file.arrayBuffer()]);
 }
 
 async function deviceLogDir(create) {
@@ -98,7 +109,17 @@ export async function listDeviceLogs() {
 export async function downloadDeviceLog(name) {
   const dir = await deviceLogDir(false);
   const file = await (await dir.getFileHandle(name)).getFile();
-  downloadBlob(file, name);
+  downloadBlob(await memoryCopy(file), name);
+}
+
+/** Tamanho de um log do aparelho; null se não existe. */
+export async function deviceLogSize(name) {
+  try {
+    const dir = await deviceLogDir(false);
+    return (await (await dir.getFileHandle(name)).getFile()).size;
+  } catch {
+    return null;
+  }
 }
 
 export async function deleteDeviceLog(name) {
@@ -111,7 +132,7 @@ class WorkerFile {
   static async open(dirName, name) {
     const f = new WorkerFile();
     try {
-      await f._call({ op: 'open', dir: dirName, name });
+      f.initialSize = await f._call({ op: 'open', dir: dirName, name });
       return f;
     } catch (e) {
       f.worker.terminate();
@@ -126,7 +147,7 @@ class WorkerFile {
     this.worker.onmessage = ({ data }) => {
       const p = this.waiting.get(data.id);
       this.waiting.delete(data.id);
-      if (data.ok) p?.resolve();
+      if (data.ok) p?.resolve(data.size);
       else p?.reject(new Error(data.error));
     };
   }
@@ -139,6 +160,7 @@ class WorkerFile {
     });
   }
 
+  /** Devolve o tamanho do arquivo depois de gravar. */
   append(text) { return this._call({ op: 'append', text }); }
 
   async close() {
@@ -168,11 +190,16 @@ export class DeviceSink {
     this.timer = null;
     this.chain = Promise.resolve();
     this.bytes = 0;
+    // Tamanho do arquivo depois do último flush que deu certo (o app guarda
+    // no localStorage: se o Android matar o app, a reabertura confere).
+    this.size = 0;
+    this.onFlushed = null;
   }
 
   async _init() {
     try {
       this.file = await WorkerFile.open(DEVICE_LOG_DIR, this.name);
+      this.size = this.file.initialSize ?? 0;
       this.mode = 'worker';
     } catch (e) {
       console.warn('[MSL] sem createSyncAccessHandle, tentando createWritable:', e);
@@ -181,7 +208,9 @@ export class DeviceSink {
         this.handle = await dir.getFileHandle(this.name, { create: true });
         // Testa a escrita já aqui: melhor cair pra memória agora do que
         // descobrir no primeiro flush, com linhas já perdidas.
-        await (await this.handle.createWritable()).close();
+        // keepExistingData: na retomada o arquivo já tem o log — um
+        // createWritable() sem isso zeraria o arquivo ao fechar.
+        await (await this.handle.createWritable({ keepExistingData: true })).close();
         this.mode = 'writable';
       } catch (e2) {
         console.warn('[MSL] sem armazenamento do site, log só em memória:', e2);
@@ -210,13 +239,17 @@ export class DeviceSink {
         const data = this.pending.join('');
         this.pending = [];
         if (this.file) {
-          await this.file.append(data);
+          this.size = await this.file.append(data);
         } else if (this.handle) {
           const size = (await this.handle.getFile()).size;
           const w = await this.handle.createWritable({ keepExistingData: true });
           await w.write({ type: 'write', position: size, data });
           await w.close();
+          this.size = (await this.handle.getFile()).size;
+        } else {
+          return;
         }
+        this.onFlushed?.(this.size);
       })
       .catch((e) => console.warn('[MSL] erro ao gravar no aparelho:', e));
     return this.chain;
@@ -231,7 +264,7 @@ export class DeviceSink {
       const dir = await deviceLogDir(false);
       this.handle = await dir.getFileHandle(this.name);
     }
-    const blob = this.memory ? new Blob(this.memory) : await this.handle.getFile();
+    const blob = this.memory ? new Blob(this.memory) : await memoryCopy(await this.handle.getFile());
     downloadBlob(blob, this.name);
   }
 }
@@ -246,6 +279,10 @@ export class MslLogger {
     this._timer = null;
     // Linhas de dado gravadas (o diagnóstico de segundo plano compara com o tempo).
     this.rowCount = 0;
+    this._name = null;
+    this._withLambda2 = true;
+    // Chamado a cada flush gravado no aparelho, com o tamanho do arquivo.
+    this.onFlushed = null;
 
     // Última leitura conhecida de cada fonte — atualizada pelos loops de
     // poll do ELM327 e da Speeduino, lida só pelo tick. Sem necessidade de
@@ -323,12 +360,13 @@ export class MslLogger {
    * @returns nome do arquivo (pra mostrar na UI) */
   async start() {
     const filename = `${this._formatTimestamp(new Date())}.msl`;
+    this._withLambda2 = this._lambda2 != null;
     const header =
       'speeduino 202501: Speeduino 2025.01.7\n' +
       `Capture Date: ${new Date().toString()}, File author: efi\n` +
       '#\n' +
-      COLUMN_NAMES.join('\t') + '\n' +
-      COLUMN_UNITS.join('\t') + '\n';
+      this._columns(COLUMN_NAMES).join('\t') + '\n' +
+      this._columns(COLUMN_UNITS).join('\t') + '\n';
 
     let name = filename;
     if (MslLogger.savesToChosenFile()) {
@@ -341,9 +379,12 @@ export class MslLogger {
       name = handle.name || filename;
     } else {
       this._deviceSink = await DeviceSink.create(filename);
+      this._deviceSink.onFlushed = (size) => this.onFlushed?.(size);
       this._deviceSink.write(header);
+      this._deviceSink._flush(); // arquivo nunca fica vazio esperando o 1º segundo
     }
 
+    this._name = name;
     this._startTime = Date.now();
     this.rowCount = 0;
     this._recording = true;
@@ -351,6 +392,34 @@ export class MslLogger {
     this._timer = setInterval(() => this._tick(), TICK_MS);
 
     return name;
+  }
+
+  /** O que precisa pra continuar este log no mesmo arquivo se o app for
+   * fechado (celular): nome, início (o Time segue contando dele, então a
+   * parada vira um salto no Time) e se tem a coluna Lambda2. */
+  state() {
+    return { name: this._name, start: this._startTime, lambda2: this._withLambda2 };
+  }
+
+  /** Continua um log do aparelho no mesmo arquivo (estado de state()), sem
+   * cabeçalho novo. Só no celular: no computador o arquivo foi escolhido num
+   * diálogo, que precisaria de um toque pra abrir de novo. */
+  async resume(state) {
+    if (MslLogger.savesToChosenFile()) throw new Error('retomada só no armazenamento do aparelho');
+    this._withLambda2 = !!state.lambda2;
+    this._deviceSink = await DeviceSink.create(state.name);
+    this._deviceSink.onFlushed = (size) => this.onFlushed?.(size);
+    this._name = state.name;
+    this._startTime = state.start;
+    this.rowCount = 0;
+    this._recording = true;
+    this._paused = false;
+    this._timer = setInterval(() => this._tick(), TICK_MS);
+    return state.name;
+  }
+
+  _columns(values) {
+    return this._withLambda2 ? values : values.filter((_, i) => i !== LAMBDA2_COL);
   }
 
   async stop() {
@@ -436,7 +505,7 @@ export class MslLogger {
       sd?.syncLossCount != null ? String(sd.syncLossCount) : '',
       sd?.advanceDeg != null ? String(sd.advanceDeg) : '',
     ];
-    const line = fields.join('\t') + '\n';
+    const line = this._columns(fields).join('\t') + '\n';
     this.rowCount++;
 
     if (this._deviceSink) {

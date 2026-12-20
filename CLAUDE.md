@@ -65,7 +65,18 @@ O Chrome do Android tem WebSerial, mas só lista portas **Bluetooth**
   `logWorker.js` com `createSyncAccessHandle` (append + flush): o Chrome do
   Android **não tem `createWritable`** no OPFS — até 12/2026 o log caía pra
   memória e deixava um arquivo de 0 bytes. Reservas: `createWritable`
-  (computador), depois memória (com aviso na tela).
+  (computador, sempre com `keepExistingData`), depois memória (com aviso
+  na tela). O cabeçalho é gravado na hora (arquivo nunca fica vazio).
+  Baixar copia pra memória antes (blob ligado ao OPFS não é garantido no
+  download do Android).
+- **Android fechou o app** (volta com a tela do Chrome e a página abre do
+  zero): o log continua **no mesmo arquivo** assim que a página abre, sem
+  esperar a Speeduino — o Time segue do início original, a parada vira um
+  salto. `efi.logActive` no localStorage guarda nome, início, se tem
+  Lambda2, tamanho gravado e hora, atualizado a cada flush; na reabertura,
+  arquivo menor que o já gravado gera aviso (diagnóstico do log de 0 bytes
+  que apareceu em 12/2026, causa ainda não confirmada). `freeze`/`pagehide`
+  gravam log e consumo antes de o Chrome congelar ou descartar a página.
 - **Tela sempre ligada** (Wake Lock) enquanto houver conexão ou log: com a
   tela apagada o navegador suspende a aba e para poll e log. Só funciona com
   o app na frente.
@@ -121,7 +132,10 @@ O Chrome do Android tem WebSerial, mas só lista portas **Bluetooth**
 - **Consumo médio e calibração** (`fuelTrip.js`): km e litros somados desde o
   último "zerar" (tanque cheio), no localStorage; intervalo > 1s entre
   leituras não soma (igual ao TS). Calibrar no posto: litros que couberam ÷
-  litros que o app somou → nova vazão do bico; km do hodômetro do carro (bate
+  litros que o app somou → nova vazão do bico; km/litros somados vão pro
+  localStorage a cada 1s, no `freeze`/`pagehide` e ao sair da frente, com
+  `navigator.storage.persist()` pedido na abertura — persiste entre
+  fechadas e dias no mesmo aparelho (só soma com o app lendo a ECU); km do hodômetro do carro (bate
   com o GPS) ÷ km que o app contou → correção da distância, só do consumo (a
   velocidade exibida continua a do VSS). No painel, CONSUMO e MÉDIA ficam no
   vão entre MAP e TPS; tocar em MÉDIA pede pra zerar.
