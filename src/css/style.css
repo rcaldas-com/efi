@@ -526,6 +526,24 @@ body {
   text-align: center;
 }
 
+.field select {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 70%;
+  height: 50px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #0f1626;
+  color: var(--text);
+  font-size: 17px;
+}
+
+.field[hidden],
+.trip-summary[hidden] {
+  display: none;
+}
+
 .field.check input {
   width: 28px;
   height: 28px;

@@ -143,6 +143,14 @@ O Chrome do Android tem WebSerial, mas só lista portas **Bluetooth**
   com o GPS) ÷ km que o app contou → correção da distância, só do consumo (a
   velocidade exibida continua a do VSS). No painel, CONSUMO e MÉDIA ficam no
   vão entre MAP e TPS; tocar em MÉDIA pede pra zerar.
+- **Hodômetro do car app** (`odometer.js`, cartão nas Configurações):
+  vinculado a um carro da conta (`carApi.js`, mesma API e login do
+  gravador), soma VSS × correção da distância num contador **próprio** —
+  zerar a média/calibrar não mexe nele e ele não mexe no consumo. Manda o
+  total desde o vínculo (`POST cars/:id/km`) a cada minuto com internet,
+  ao voltar a rede e ao sair da frente (`keepalive`); o car app soma só a
+  diferença, então reenviar não duplica. Offline acumula no localStorage.
+  Vincular de novo começa outro vínculo do zero.
 - Barra inferior = tela de dirigir: REC grava sem abrir o menu (parar pede
   confirmação), ECU/OBD com bolinha de estado. Menu em cartões com ícones.
 - `lambdaChart.js` — gráfico de lambda (sondas do OBD2).

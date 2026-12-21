@@ -6,33 +6,13 @@
 // carro lá. O .hex é sempre o da escolha salva no carro, conferido por
 // sha256 antes de ir pra placa.
 import { gravarFirmware } from './flasher.js';
+import { api, loginUrl } from './carApi.js';
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
-const DEV = ['localhost', '127.0.0.1'].includes(location.hostname);
-const CAR = DEV ? 'http://localhost:8009' : 'https://car.rcaldas.com';
-const API = `${CAR}/api/efi`;
-
 let carroAtual = null; // resposta do GET cars/:id
 let gravando = false;
-
-class ApiErro extends Error {
-  constructor(msg, status) { super(msg); this.status = status; }
-}
-
-async function api(caminho, { method = 'GET', body } = {}) {
-  const r = await fetch(`${API}/${caminho}`, {
-    method,
-    credentials: 'include',
-    headers: body ? { 'Content-Type': 'application/json' } : {},
-    body: body ? JSON.stringify(body) : undefined,
-  });
-  let dados = {};
-  try { dados = await r.json(); } catch {}
-  if (!r.ok) throw new ApiErro(dados.erro || `erro ${r.status}`, r.status);
-  return dados;
-}
 
 function aviso(texto, ok = false) {
   const el = $('aviso');
@@ -52,7 +32,7 @@ const fmtData = (d) => (d ? new Date(d).toLocaleString('pt-BR', { dateStyle: 'sh
 
 // ------------------------------------------------------------------ conta
 async function iniciar() {
-  $('btn-login').href = `${CAR}/login?callbackUrl=${encodeURIComponent(location.href)}`;
+  $('btn-login').href = loginUrl();
   let me;
   try {
     me = await api('me');

@@ -17,6 +17,8 @@ import { DashboardView } from './dashboard.js';
 import { AlertManager } from './alerts.js';
 import { MslLogger, listDeviceLogs, downloadDeviceLog, deleteDeviceLog, deviceLogSize } from './mslLogger.js';
 import { FuelTrip, calibratedFactor, CC_MIN_PER_LB_H } from './fuelTrip.js';
+import { Odometer } from './odometer.js';
+import { api, loginUrl } from './carApi.js';
 import { serialAvailable, bluetoothAvailable } from './usbSerial.js';
 import { DeviceLink } from './deviceLink.js';
 import { BackgroundKeeper } from './background.js';
@@ -100,6 +102,8 @@ speeduino.injFlowCcMin = injFlowLbH ? injFlowLbH * CC_MIN_PER_LB_H : null;
 let distFactor = parseFloat(localStorage.getItem(DIST_FACTOR_KEY)) || 1;
 // Consumo médio desde o último abastecimento.
 const fuelTrip = new FuelTrip();
+// Km rodados pro hodômetro do car app (contador próprio, ver odometer.js).
+const odometer = new Odometer();
 const chart = new LambdaChartView(els.chartCanvas);
 const dashboard = new DashboardView(els.dashboardCanvas);
 const alertManager = new AlertManager();
@@ -408,6 +412,7 @@ async function speeduinoPollLoop() {
     if (ok) {
       mslLogger.updateSpeeduino(data);
       fuelTrip.add(data.fuelLph, data.vssKmh != null ? data.vssKmh * distFactor : null, data.timestamp);
+      odometer.add(data.vssKmh != null ? data.vssKmh * distFactor : null, data.timestamp);
       dashboard.setTrip(fuelTrip);
       lastSpeeduinoData = data;
       dashboard.updateSpeeduinoData(data);
@@ -463,6 +468,8 @@ function openSettings() {
   els.cfgTempHyst.value = alertManager.tempHysteresis;
   renderFuelSettings();
   renderBackgroundState();
+  renderOdometer();
+  loadOdometerCars();
   els.settingsPanel.hidden = false;
   syncBack();
 }
@@ -579,6 +586,115 @@ els.btnTripCalibrate.addEventListener('click', () => {
 dashboard.onReadoutTap = (key) => {
   if (key === 'trip' && confirm('Encheu o tanque? Zerar o consumo médio.')) resetTrip();
 };
+
+// ---- Hodômetro do car app ----
+// Os km do VSS somam no km do carro lá (POST cars/:id/km com o total do
+// vínculo; o car app soma só a diferença). Sincroniza a cada minuto, ao
+// voltar a internet e ao sair da frente; offline, acumula aqui.
+
+const odo = {
+  summary: document.getElementById('odo-summary'),
+  login: document.getElementById('odo-login'),
+  pick: document.getElementById('odo-pick'),
+  car: document.getElementById('odo-car'),
+  btnLink: document.getElementById('btn-odo-link'),
+  btnSend: document.getElementById('btn-odo-send'),
+  btnUnlink: document.getElementById('btn-odo-unlink'),
+  status: document.getElementById('odo-status'),
+};
+const ODO_SYNC_MS = 60_000;
+let odoCars = null;     // carros da conta (GET me), carregados ao abrir o menu
+let odoLogado = null;   // null = ainda não sabe
+let odoErro = '';
+let odoSyncing = false;
+
+function renderOdometer() {
+  const v = odometer.vinculado;
+  odo.summary.hidden = !v;
+  if (v) {
+    const quando = odometer.ultimoEnvio
+      ? new Date(odometer.ultimoEnvio).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })
+      : 'ainda não';
+    odo.summary.textContent = `${odometer.carNome}: ${odometer.km.toFixed(1)} km contados neste aparelho, ` +
+      `${odometer.pendente} a enviar. ` +
+      (odometer.kmCar != null ? `No car app: ${odometer.kmCar.toLocaleString('pt-BR')} km. ` : '') +
+      `Último envio: ${quando}.`;
+  }
+  odo.login.hidden = odoLogado !== false;
+  odo.login.href = loginUrl();
+  const escolher = !v && odoLogado === true;
+  odo.pick.hidden = !escolher;
+  odo.btnLink.hidden = !escolher;
+  odo.btnLink.disabled = !odoCars?.length;
+  odo.btnSend.hidden = !v;
+  odo.btnSend.disabled = odoSyncing || odometer.pendente <= 0;
+  odo.btnUnlink.hidden = !v;
+  odo.status.textContent = odoErro ||
+    (escolher && odoCars && !odoCars.length ? 'Nenhum carro seu no car app.' : '') ||
+    (!v && odoLogado === null ? 'Consultando o car app…' : '');
+}
+
+async function loadOdometerCars() {
+  try {
+    const me = await api('me');
+    odoLogado = !!me.logado;
+    odoCars = me.hodometro || [];
+    odo.car.replaceChildren(...odoCars.map((c) => {
+      const o = document.createElement('option');
+      o.value = c._id;
+      o.textContent = [c.nome, c.placa].filter(Boolean).join(' · ');
+      return o;
+    }));
+    if (odoErro === 'Faça login no car app para continuar enviando.' && odoLogado) odoErro = '';
+  } catch (e) {
+    odoErro = `Não consegui falar com o car app (${e.message}).`;
+  }
+  renderOdometer();
+}
+
+async function syncOdometer({ keepalive = false } = {}) {
+  if (odoSyncing || odometer.pendente <= 0 || !navigator.onLine) return;
+  odoSyncing = true;
+  const carId = odometer.carId;
+  try {
+    const r = await api(`cars/${carId}/km`, { method: 'POST', body: odometer.pacote(), keepalive });
+    if (odometer.carId === carId) odometer.confirmar(r);
+    odoErro = '';
+  } catch (e) {
+    odoErro = e.status === 401 ? 'Faça login no car app para continuar enviando.'
+      : `Envio recusado: ${e.message}. Os km continuam guardados aqui.`;
+    if (e.status === 401) odoLogado = false;
+  } finally {
+    odoSyncing = false;
+    renderOdometer();
+  }
+}
+
+odo.btnLink.addEventListener('click', () => {
+  const c = odoCars?.find((x) => x._id === odo.car.value);
+  if (!c) return;
+  odometer.vincular(c._id, [c.nome, c.placa].filter(Boolean).join(' · '), c.km ?? null);
+  odoErro = '';
+  renderOdometer();
+});
+
+odo.btnSend.addEventListener('click', () => syncOdometer());
+
+odo.btnUnlink.addEventListener('click', async () => {
+  await syncOdometer(); // manda o que falta antes, se der
+  const p = odometer.pendente;
+  const msg = p > 0
+    ? `${p} km ainda não foram enviados e serão descartados. Desvincular mesmo assim?`
+    : 'Desvincular? Os km deixam de somar no car app.';
+  if (!confirm(msg)) return;
+  odometer.desvincular();
+  odoErro = '';
+  renderOdometer();
+});
+
+setInterval(() => { syncOdometer(); if (!els.settingsPanel.hidden) renderOdometer(); }, ODO_SYNC_MS);
+window.addEventListener('online', () => syncOdometer());
+syncOdometer();
 
 // ---- Log ----
 
@@ -848,6 +964,7 @@ function toast(text, ms = 3000) {
 function persistNow() {
   mslLogger.flush();
   fuelTrip.save();
+  odometer.save();
 }
 document.addEventListener('freeze', persistNow);
 window.addEventListener('pagehide', persistNow);
@@ -864,6 +981,7 @@ let rowsAtHide = 0;
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden') {
     persistNow();
+    syncOdometer({ keepalive: true });
     hiddenAt = Date.now();
     rowsAtHide = mslLogger.rowCount;
   } else {
