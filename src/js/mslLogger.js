@@ -46,18 +46,34 @@ const COLUMN_NAMES = [
   // grava no .msl (o .ini diz "Advance (Current)"; o .msl sai "_Current",
   // igual ao VE), conferidos num log real do Omega 2.2.
   'Gair', 'Gwarm', 'Gego', 'PW', 'Battery V', 'Sync Loss #', 'Advance _Current',
+  // Velocidade e marcha (nomes do [Datalog] do .ini): marcam engarrafamento,
+  // parada e estrada no log, pra separar o estado térmico do motor (ver
+  // estado_termico.py no obd2). Só com VSS na tune.
+  'Wheel Speed (kph)', 'Gear',
+  // Temperatura da gasolina e a correção por ela (sensor flex Continental,
+  // pela largura do pulso). Só com o flex ligado na tune.
+  'Fuel Temp', 'GfuelTemp',
 ];
-// Lambda2 é a 2ª sonda do OBD2 (banco 2): só entra no arquivo se ela estiver
-// lendo quando o log começa. Coluna vazia em todo o arquivo travava leitor
-// de análise, e o ve_filter.py escolhe Lambda2 como referência só por ela
-// existir no cabeçalho — no Omega 2.2 (sem OBD2) ele pegaria a vazia.
+// Colunas que só entram no arquivo em certos casos, decididos no início do
+// log (cabeçalho e linhas têm de ter as mesmas colunas até o fim):
+// - Lambda2 é a 2ª sonda do OBD2 (banco 2): só se ela estiver lendo quando o
+//   log começa. Coluna vazia em todo o arquivo travava leitor de análise, e o
+//   ve_filter.py escolhe Lambda2 como referência só por ela existir no
+//   cabeçalho — no Omega 2.2 (sem OBD2) ele pegaria a vazia.
+// - Velocidade e marcha: só se a tune tem VSS (na dúvida, com a ECU ainda não
+//   conectada, entram — zero não trava leitor, vazio travava).
+// - Fuel Temp/GfuelTemp: só com o flex ligado na tune.
 const LAMBDA2_COL = 12;
+const VSS_COLS = [COLUMN_NAMES.indexOf('Wheel Speed (kph)'), COLUMN_NAMES.indexOf('Gear')];
+const FUEL_TEMP_COLS = [COLUMN_NAMES.indexOf('Fuel Temp'), COLUMN_NAMES.indexOf('GfuelTemp')];
 const COLUMN_UNITS = [
   's', 'rpm', 'kpa', '%', '', '', 'kpa', '%',
   '%', '%', 'O2', 'O2', 'O2', '%',
   'rpm/s', 'kpa/s', '%/s', '', 'bits', '%',
   '',
   '%', '%', '%', 'ms', 'V', '', 'deg',
+  'km/h', '',
+  'C', '%',
 ];
 
 /** Baixa um arquivo pelo navegador (no Android cai em Downloads). Tipo
@@ -374,7 +390,12 @@ export class MslLogger {
    * @returns nome do arquivo (pra mostrar na UI) */
   async start() {
     const filename = `${this._formatTimestamp(new Date())}.msl`;
-    this._withLambda2 = this._lambda2 != null;
+    const sd = this._speeduinoData;
+    this._setColumns({
+      lambda2: this._lambda2 != null,
+      vss: sd?.vssConfigured !== false,
+      fuelTemp: sd?.fuelTempC != null,
+    });
     const header =
       'speeduino 202501: Speeduino 2025.01.7\n' +
       `Capture Date: ${new Date().toString()}, File author: efi\n` +
@@ -412,9 +433,16 @@ export class MslLogger {
 
   /** O que precisa pra continuar este log no mesmo arquivo se o app for
    * fechado (celular): nome, início (o Time segue contando dele, então a
-   * parada vira um salto no Time) e se tem a coluna Lambda2. */
+   * parada vira um salto no Time) e quais colunas opcionais o arquivo tem. */
   state() {
-    return { name: this._name, start: this._startTime, lambda2: this._withLambda2, pausedMs: this._pausedMs };
+    return {
+      name: this._name,
+      start: this._startTime,
+      lambda2: this._withLambda2,
+      vss: this._withVss,
+      fuelTemp: this._withFuelTemp,
+      pausedMs: this._pausedMs,
+    };
   }
 
   /** Continua um log do aparelho no mesmo arquivo (estado de state()), sem
@@ -422,7 +450,9 @@ export class MslLogger {
    * diálogo, que precisaria de um toque pra abrir de novo. */
   async continueFile(state) {
     if (MslLogger.savesToChosenFile()) throw new Error('retomada só no armazenamento do aparelho');
-    this._withLambda2 = !!state.lambda2;
+    // Estado gravado por versão anterior não tem vss/fuelTemp: o arquivo
+    // dela também não tem essas colunas.
+    this._setColumns({ lambda2: !!state.lambda2, vss: !!state.vss, fuelTemp: !!state.fuelTemp });
     this._deviceSink = await DeviceSink.create(state.name);
     this._deviceSink.onFlushed = (size) => this.onFlushed?.(size);
     this._name = state.name;
@@ -436,8 +466,19 @@ export class MslLogger {
     return state.name;
   }
 
+  _setColumns({ lambda2, vss, fuelTemp }) {
+    this._withLambda2 = lambda2;
+    this._withVss = vss;
+    this._withFuelTemp = fuelTemp;
+    this._skipCols = new Set([
+      ...(lambda2 ? [] : [LAMBDA2_COL]),
+      ...(vss ? [] : VSS_COLS),
+      ...(fuelTemp ? [] : FUEL_TEMP_COLS),
+    ]);
+  }
+
   _columns(values) {
-    return this._withLambda2 ? values : values.filter((_, i) => i !== LAMBDA2_COL);
+    return values.filter((_, i) => !this._skipCols.has(i));
   }
 
   async stop() {
@@ -523,6 +564,10 @@ export class MslLogger {
       sd?.batteryV != null ? sd.batteryV.toFixed(1) : '',
       sd?.syncLossCount != null ? String(sd.syncLossCount) : '',
       sd?.advanceDeg != null ? String(sd.advanceDeg) : '',
+      sd?.vssKmh != null ? String(sd.vssKmh) : '',
+      sd?.gear != null ? String(sd.gear) : '',
+      sd?.fuelTempC != null ? String(sd.fuelTempC) : '',
+      sd?.fuelTempCorrPct != null ? String(sd.fuelTempCorrPct) : '',
     ];
     const line = this._columns(fields).join('\t') + '\n';
     this.rowCount++;

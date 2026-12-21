@@ -283,6 +283,18 @@ export class SpeeduinoManager {
     data.baroKpa = this._u8(block, 41);
     // vss = scalar, U16, 104, "km/h" (0 se o carro não tem VSS configurado).
     data.vssKmh = this._u16le(block, 104);
+    // gear = scalar, U08, 106 — marcha que a Speeduino deduz do VSS e das
+    // relações km/h por 1000 rpm da tune (0 = parado ou não reconheceu).
+    data.gear = this._u8(block, 106);
+    // VSS na tune (vssMode ≠ 0, lido no readConfig) — o log só põe as colunas
+    // de velocidade e marcha se tiver. null = ainda não deu pra ler.
+    data.vssConfigured = this.vssMode != null ? this.vssMode !== 0 : null;
+    // fuelTempRaw = U08, 116 (−40) e fuelTempCor = U08, 117 (%): temperatura
+    // da gasolina pela largura do pulso do sensor flex Continental (1 ms =
+    // −40 °C, 5 ms = 125 °C) e a correção da "Fuel Temp Correction". Só
+    // existem com o flex ligado na tune; sem ele, null (o byte é lixo).
+    data.fuelTempC = this.flexEnabled === true ? this._u8(block, 116) - 40 : null;
+    data.fuelTempCorrPct = this.flexEnabled === true ? this._u8(block, 117) : null;
     // status4 = U08, 110; fanStatus = bits [3:3]. fanDuty = U08, 123, ×0.5 (só no modo PWM).
     data.fanOn = (this._u8(block, 110) >> 3) & 0x01;
     data.fanDutyPct = this._u8(block, 123) * 0.5;

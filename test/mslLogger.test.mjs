@@ -18,6 +18,10 @@ function block() {
   b.set(14, 0xb8); b.set(15, 0x0b); // rpm 3000
   b.set(24, 0xf6);        // advance S08 → −10
   b.set(76, 0x60); b.set(77, 0x0a); // pulseWidth 2656 ×0.001 → 2.656
+  b.set(104, 87); b.set(105, 0); // vss 87 km/h
+  b.set(106, 4);          // gear
+  b.set(116, 92);         // fuelTempRaw −40 → 52 °C
+  b.set(117, 104);        // fuelTempCor
   return Uint8Array.from([0x00, ...och]);
 }
 
@@ -37,10 +41,13 @@ async function withFakeSink(fn) {
   }
 }
 
-async function record(data, { lambda2 = null } = {}) {
+/** antes = a Speeduino já lendo quando o log começa (caso normal: é aí que
+ * se sabe se a tune tem VSS e flex). */
+async function record(data, { lambda2 = null, antes = false } = {}) {
   return withFakeSink(async (writes) => {
     const logger = new MslLogger();
     if (lambda2 != null) logger.updateObd2Lambda(0.95, lambda2);
+    if (antes) logger.updateSpeeduino(data);
     await logger.start();
     clearInterval(logger._timer);
     logger.updateSpeeduino(data);
@@ -50,9 +57,12 @@ async function record(data, { lambda2 = null } = {}) {
   });
 }
 
-function parsed() {
+/** config = o que o readConfig leu da tune (vssMode, flexEnabled). */
+function parsed(config = {}) {
   const data = { timestamp: Date.now() };
-  new SpeeduinoManager()._parseBlock(block(), data);
+  const manager = new SpeeduinoManager();
+  Object.assign(manager, config);
+  manager._parseBlock(block(), data);
   return data;
 }
 
@@ -69,8 +79,9 @@ test('as colunas novas saem do bloco com as escalas do .ini', async () => {
   assert.equal(row.length, names.length);
   const col = (n) => row[names.indexOf(n)];
   assert.equal(names[0], 'Time');
-  assert.deepEqual(names.slice(-8), ['IAC value', 'Gair', 'Gwarm', 'Gego', 'PW', 'Battery V', 'Sync Loss #', 'Advance _Current']);
-  assert.deepEqual(units.slice(-7), ['%', '%', '%', 'ms', 'V', '', 'deg']);
+  // ECU ainda sem config lida no início do log: VSS entra (na dúvida), Fuel Temp não.
+  assert.deepEqual(names.slice(-10), ['IAC value', 'Gair', 'Gwarm', 'Gego', 'PW', 'Battery V', 'Sync Loss #', 'Advance _Current', 'Wheel Speed (kph)', 'Gear']);
+  assert.deepEqual(units.slice(-9), ['%', '%', '%', 'ms', 'V', '', 'deg', 'km/h', '']);
   assert.equal(col('Gair'), '102');
   assert.equal(col('Gwarm'), '115');
   assert.equal(col('Gego'), '97');
@@ -91,6 +102,34 @@ test('Lambda2 só entra com a 2ª sonda lendo no início do log', async () => {
   assert.equal(com.names.length, sem.names.length + 1);
 });
 
+test('velocidade e marcha só com VSS na tune', async () => {
+  const sem = await record(parsed({ vssMode: 0 }), { antes: true });
+  assert.ok(!sem.names.includes('Wheel Speed (kph)'));
+  assert.ok(!sem.names.includes('Gear'));
+  const com = await record(parsed({ vssMode: 2 }), { antes: true });
+  const col = (n) => com.row[com.names.indexOf(n)];
+  assert.equal(col('Wheel Speed (kph)'), '87');
+  assert.equal(col('Gear'), '4');
+  assert.equal(com.units[com.names.indexOf('Wheel Speed (kph)')], 'km/h');
+  assert.equal(com.row.length, com.names.length);
+  assert.equal(com.names.length, sem.names.length + 2);
+});
+
+test('temperatura da gasolina só com o flex ligado na tune', async () => {
+  const semFlex = parsed({ flexEnabled: false });
+  assert.equal(semFlex.fuelTempC, null);
+  const sem = await record(semFlex, { antes: true });
+  assert.ok(!sem.names.includes('Fuel Temp'));
+  const comFlex = parsed({ flexEnabled: true });
+  assert.equal(comFlex.fuelTempC, 52);
+  const com = await record(comFlex, { antes: true });
+  const col = (n) => com.row[com.names.indexOf(n)];
+  assert.equal(col('Fuel Temp'), '52');
+  assert.equal(col('GfuelTemp'), '104');
+  assert.equal(com.row.length, com.names.length);
+  assert.deepEqual(com.logger.state().fuelTemp, true);
+});
+
 test('retomada: mesmo arquivo, sem cabeçalho novo, Time contínuo', async () => {
   await withFakeSink(async (writes) => {
     const logger = new MslLogger();
@@ -98,10 +137,13 @@ test('retomada: mesmo arquivo, sem cabeçalho novo, Time contínuo', async () =>
     await logger.continueFile({ name: '2026-12-20_10.00.00.msl', start, lambda2: false });
     clearInterval(logger._timer);
     assert.ok(logger.isRecording());
-    assert.deepEqual(logger.state(), { name: '2026-12-20_10.00.00.msl', start, lambda2: false, pausedMs: 0 });
-    logger.updateSpeeduino(parsed());
+    // estado de versão anterior (sem vss/fuelTemp): arquivo sem essas colunas
+    assert.deepEqual(logger.state(), { name: '2026-12-20_10.00.00.msl', start, lambda2: false, vss: false, fuelTemp: false, pausedMs: 0 });
+    logger.updateSpeeduino(parsed({ vssMode: 2, flexEnabled: true }));
     logger._writeRow();
     assert.equal(writes.length, 1); // só a linha
+    const sem = await record(parsed({ vssMode: 0, flexEnabled: false }), { antes: true });
+    assert.equal(writes[0].split('\t').length, sem.names.length);
     const t = parseFloat(writes[0].split('\t')[0]);
     assert.ok(t >= 90 && t < 92, `Time ${t}`);
   });

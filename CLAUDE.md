@@ -148,6 +148,12 @@ O Chrome do Android tem WebSerial, mas só lista portas **Bluetooth**
 - `lambdaChart.js` — gráfico de lambda (sondas do OBD2).
 - `alerts.js` — `AlertManager`, só tensão baixa e água quente.
 - `mslLogger.js` — `MslLogger`, mesmas colunas/ordem (nomes do TunerStudio).
+  Colunas opcionais, decididas no início do log e guardadas no estado da
+  retomada (estado de versão anterior = arquivo sem elas): `Lambda2` (2ª
+  sonda do OBD2 lendo), `Wheel Speed (kph)`/`Gear` (VSS na tune; na dúvida,
+  ECU ainda não lida, entram) e `Fuel Temp`/`GfuelTemp` (flex ligado na
+  tune: temperatura da gasolina pela largura do pulso do sensor
+  Continental). Sempre no fim, depois de `Advance _Current`.
 - `app.js` — dois loops de poll independentes (ELM327 respeita a tela ativa;
   Speeduino roda sempre), troca de tela, alertas, log, wake lock.
 - Tela de firmware de dev: `firmware.html`, `firmware.js` (compilar,
