@@ -153,12 +153,30 @@ fieldset label { display: flex; gap: 8px; align-items: flex-start; margin: 6px 0
 .botoes-bt { display: flex; gap: 8px; flex-wrap: wrap; }
 #bt-info:empty { display: none; }
 #bt-form { margin: 8px 0; max-width: 640px; }
+/* .form-inv (display:grid) ganharia do [hidden] da UA stylesheet */
+#bt-form[hidden] { display: none; }
+.card .tag, .opcao .tag { align-self: flex-start; }
 #bt-log { max-height: 260px; margin-top: 8px; }
 #grv-log:empty { display: none; }
 .info-build { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; }
 .info-build dt { color: var(--fraco); }
 .info-build dd { margin: 0; }
 .destaque { color: var(--amarelo); font-weight: bold; }
+
+/* Gravador online (gravar.html) */
+.conta { color: var(--fraco); font-size: 13px; }
+a.botao { display: inline-block; padding: 9px 18px; border-radius: 6px; background: var(--azul); color: #fff; text-decoration: none; }
+.card.carro { text-align: left; cursor: pointer; color: var(--texto); font-size: 14px; }
+.card.carro.ativo { border-color: var(--azul); box-shadow: 0 0 0 1px var(--azul) inset; }
+.card.carro .dica { margin: 0; }
+.opcao { display: flex; gap: 10px; align-items: flex-start; padding: 10px 0; border-bottom: 1px solid var(--borda); }
+.opcao input { margin-top: 3px; width: 18px; height: 18px; }
+.opcao > span { display: flex; flex-direction: column; gap: 3px; }
+.opcao .dica { margin: 0; }
+.opcao.travada { opacity: 0.75; }
+.alerta { color: var(--amarelo); font-size: 12px; }
+.botoes-esq { display: flex; gap: 8px; margin: 10px 0; }
+#variante { margin-top: 10px; }
 
 @media (max-width: 560px) {
   .form-inv .larga { grid-column: auto; }

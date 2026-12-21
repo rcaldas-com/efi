@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Gravar firmware da injeção</title>
+  <meta name="description" content="Grava na Speeduino do seu carro o firmware homologado, com as opções liberadas para você." />
+  <link rel="icon" type="image/svg+xml" href="img/favicon.svg" />
+  <link rel="stylesheet" href="css/firmware.css" />
+</head>
+<body>
+  <header>
+    <a href="index.html" class="voltar">← Dash</a>
+    <h1>Gravar firmware da injeção</h1>
+    <span id="conta" class="conta"></span>
+  </header>
+
+  <div id="aviso" hidden></div>
+
+  <main>
+    <section id="sec-login" hidden>
+      <h2>Entre com a sua conta</h2>
+      <p class="dica">O firmware de cada carro é o homologado para ele, com as opções que você pode escolher. Use a
+        mesma conta do controle de manutenções (car.rcaldas.com).</p>
+      <a id="btn-login" class="botao" href="#">Entrar</a>
+    </section>
+
+    <section id="sec-carros" hidden>
+      <h2>Seu carro</h2>
+      <div id="carros" class="cards"></div>
+    </section>
+
+    <section id="sec-carro" hidden>
+      <h2 id="carro-titulo"></h2>
+      <div id="versao"></div>
+      <h3>Opções</h3>
+      <p class="dica">As que estão travadas são definidas pelo responsável pela injeção. A escolha fica salva no carro.</p>
+      <div id="opcoes"></div>
+      <div id="variante" class="dica"></div>
+
+      <h3>Gravar</h3>
+      <fieldset id="checklist">
+        <legend>Antes de gravar</legend>
+        <label><input type="checkbox"> Motor desligado, a ECU ligada no computador pelo cabo USB</label>
+        <label><input type="checkbox"> TunerStudio (ou outro programa) fechado — a porta é uma só</label>
+        <label><input type="checkbox"> A ECU ligada é a deste carro</label>
+      </fieldset>
+      <p class="dica">A tune (mapas e configurações) fica como está: só o programa da ECU é trocado. Leva cerca de
+        1 minuto; não desligue nem tire o cabo no meio.</p>
+      <div class="botoes-esq">
+        <button id="btn-gravar">Escolher a porta e gravar</button>
+      </div>
+      <div class="grv-progresso" hidden>
+        <div class="barra"><div id="grv-barra"></div></div>
+        <span id="grv-fase"></span>
+      </div>
+      <pre id="grv-log" hidden></pre>
+    </section>
+
+    <section id="sec-bt">
+      <h2>Bluetooth do slot (HC-05/HC-06)</h2>
+      <p class="dica">Configura o módulo encaixado no slot da placa v0.4 pela própria ECU, ligada na USB — sem conversor.
+        Motor desligado, TunerStudio fechado e ninguém conectado no módulo pelo Bluetooth. Grava nome, PIN e 115200
+        (a velocidade da Speeduino).</p>
+      <div class="botoes-bt">
+        <button id="bt-conectar">Conectar pela USB</button>
+        <button id="bt-detectar" class="sec" disabled>Detectar módulo</button>
+        <button id="bt-desconectar" class="sec" hidden>Desconectar</button>
+      </div>
+      <p id="bt-info"></p>
+      <form id="bt-form" class="form-inv" hidden>
+        <label>Nome <input name="nome" required maxlength="20" pattern="[A-Za-z0-9_\-]{1,20}" placeholder="Omega22"></label>
+        <label>PIN <input name="pin" required inputmode="numeric" maxlength="4" pattern="\d{4}" placeholder="1234"></label>
+        <button id="bt-gravar" type="submit">Gravar no módulo</button>
+      </form>
+      <pre id="bt-log" hidden></pre>
+    </section>
+  </main>
+
+  <script type="module" src="js/gravar.js"></script>
+  <script type="module" src="js/btPanel.js"></script>
+</body>
+</html>

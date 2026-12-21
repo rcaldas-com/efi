@@ -150,10 +150,22 @@ O Chrome do Android tem WebSerial, mas só lista portas **Bluetooth**
 - `mslLogger.js` — `MslLogger`, mesmas colunas/ordem (nomes do TunerStudio).
 - `app.js` — dois loops de poll independentes (ELM327 respeita a tela ativa;
   Speeduino roda sempre), troca de tela, alertas, log, wake lock.
-- Tela de firmware: `firmware.html`, `firmware.js`, `stk500v2.js`
-  (gravação STK500v2 pelo navegador). Pensada para suporte remoto a
-  clientes (o cliente liga o notebook na USB da Speeduino e abre o site);
-  vai pra produção quando tiver login e backend publicado.
+- Tela de firmware de dev: `firmware.html`, `firmware.js` (compilar,
+  builds, inventário; backend local `/api/fw`). Fica fora da produção.
+- **Gravador online** (`gravar.html`, `gravar.js`, em produção desde
+  12/2026): o dono do carro (ou o admin) grava o firmware homologado do
+  carro com as opções que o admin liberou. Login, carros, versões e .hex
+  vêm da API do car app (`/api/efi`, ver o `CLAUDE.md` do car; em dev
+  `localhost:8009`, em produção `car.rcaldas.com`), com
+  `credentials: 'include'` (mesmo site, cookie de sessão do
+  `.rcaldas.com`); sem login, manda pro `/login` do car com `callbackUrl`
+  de volta. Opção liberada salva na hora (PUT); o .hex é o da escolha salva,
+  conferido por sha256 antes de ir pra placa; gravou → `POST flash` vira
+  manutenção do carro. A gravação em si é `flasher.js` (STK500v2 por
+  `stk500v2.js`, conferência e 'S' no fim), usada também pela tela de dev.
+  Traz também a seção do Bluetooth do slot (`btPanel.js`). Testado de
+  ponta a ponta em dev sem placa (a gravação STK500v2 na placa já foi
+  testada pela tela de dev); no Android, gravar por WebUSB ainda não.
 - Seção **Bluetooth do slot** da tela de firmware (`btPanel.js` +
   `btConfig.js`, sem depender do backend): com a ECU na USB, detecta o
   HC-05/HC-06 da v0.4 e grava nome, PIN e 115200 através da própria

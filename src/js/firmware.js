@@ -3,8 +3,7 @@
 // (/api/fw/, firmware/server.py); a GRAVAÇÃO é aqui no navegador, via
 // WebSerial + bootloader STK500v2 (stk500v2.js) — a placa fica ligada na
 // USB desta máquina, como no TunerStudio.
-import { SerialSession } from './serial.js';
-import { Stk500v2, lerIntelHex } from './stk500v2.js';
+import { gravarFirmware } from './flasher.js';
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -207,36 +206,20 @@ async function gravar() {
   }
   const id = buildDoDialogo;
   const b = estado.builds.find((x) => x.id === id);
-  const sessao = new SerialSession();
   gravando = true;
   $('btn-grv-iniciar').disabled = true;
   marcados.forEach((c) => { c.disabled = true; });
   try {
     const texto = await api(`builds/${encodeURIComponent(id)}/firmware.hex`);
-    const imagem = lerIntelHex(texto);
-    logGravar(`imagem: ${imagem.tamanho} bytes`);
-    await sessao.open(115200);
     dlg.querySelector('.grv-progresso').hidden = false;
-    const g = new Stk500v2(sessao, {
+    await gravarFirmware(texto, {
+      sha256: b.hex_sha256,
       log: logGravar,
       onProgresso: (fase, feito, total) => {
         $('grv-barra').style.width = `${(100 * feito) / total}%`;
         $('grv-fase').textContent = `${fase} ${feito}/${total}`;
       },
     });
-    const t0 = Date.now();
-    const r = await g.gravar(imagem);
-    logGravar(`gravado e conferido: ${r.paginas} páginas em ${((Date.now() - t0) / 1000).toFixed(1)} s`);
-
-    // confere que o firmware novo subiu: comando 'S' (versão, protocolo legado)
-    logGravar('esperando o firmware subir…');
-    await new Promise((res) => setTimeout(res, 3000));
-    sessao.clearBytes();
-    await sessao.write('S');
-    await sessao.waitForBytes(4, 1500);
-    await new Promise((res) => setTimeout(res, 200));
-    const resp = new TextDecoder().decode(sessao.takeBytes(64)).trim();
-    logGravar(resp ? `firmware respondeu: ${resp}` : 'firmware não respondeu ao "S" (a gravação foi conferida; conferir no TunerStudio)');
 
     $('btn-grv-iniciar').textContent = 'Gravado';
     prepararRegistro(b);
@@ -245,7 +228,6 @@ async function gravar() {
     $('btn-grv-iniciar').disabled = false;
     marcados.forEach((c) => { c.disabled = false; });
   } finally {
-    await sessao.close();
     gravando = false;
   }
 }

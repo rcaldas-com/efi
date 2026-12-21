@@ -1,0 +1,223 @@
+// Gravador online: o dono do carro (ou o admin) grava na Speeduino o
+// firmware homologado do carro, com as opções que o admin liberou. Login,
+// carros, versões e .hex vêm da API do car app (/api/efi, mesmo banco do
+// controle de manutenções; cookie de sessão do domínio .rcaldas.com); a
+// gravação é aqui no navegador (flasher.js). Gravou → vira manutenção do
+// carro lá. O .hex é sempre o da escolha salva no carro, conferido por
+// sha256 antes de ir pra placa.
+import { gravarFirmware } from './flasher.js';
+
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+const DEV = ['localhost', '127.0.0.1'].includes(location.hostname);
+const CAR = DEV ? 'http://localhost:8009' : 'https://car.rcaldas.com';
+const API = `${CAR}/api/efi`;
+
+let carroAtual = null; // resposta do GET cars/:id
+let gravando = false;
+
+class ApiErro extends Error {
+  constructor(msg, status) { super(msg); this.status = status; }
+}
+
+async function api(caminho, { method = 'GET', body } = {}) {
+  const r = await fetch(`${API}/${caminho}`, {
+    method,
+    credentials: 'include',
+    headers: body ? { 'Content-Type': 'application/json' } : {},
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  let dados = {};
+  try { dados = await r.json(); } catch {}
+  if (!r.ok) throw new ApiErro(dados.erro || `erro ${r.status}`, r.status);
+  return dados;
+}
+
+function aviso(texto, ok = false) {
+  const el = $('aviso');
+  el.hidden = !texto;
+  el.textContent = texto || '';
+  el.classList.toggle('ok', ok);
+}
+
+function log(t) {
+  const el = $('grv-log');
+  el.hidden = false;
+  el.textContent += `${t}\n`;
+  el.scrollTop = el.scrollHeight;
+}
+
+const fmtData = (d) => (d ? new Date(d).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }) : '');
+
+// ------------------------------------------------------------------ conta
+async function iniciar() {
+  $('btn-login').href = `${CAR}/login?callbackUrl=${encodeURIComponent(location.href)}`;
+  let me;
+  try {
+    me = await api('me');
+  } catch (e) {
+    aviso(`Não consegui falar com o servidor (${e.message}). Confira a internet e recarregue.`);
+    return;
+  }
+  if (!me.logado) {
+    $('sec-login').hidden = false;
+    return;
+  }
+  $('conta').textContent = `${me.usuario.nome}${me.usuario.admin ? ' (admin)' : ''}`;
+  desenharCarros(me.carros);
+}
+
+function desenharCarros(carros) {
+  $('sec-carros').hidden = false;
+  if (!carros.length) {
+    $('carros').innerHTML = '<p class="dica">Nenhum carro com a injeção liberada para gravação na sua conta. Fale com o responsável pela sua injeção.</p>';
+    return;
+  }
+  $('carros').innerHTML = carros.map((c) => `
+    <button class="card carro" data-carro="${esc(c._id)}">
+      <b>${esc(c.nome)}</b>${c.placa ? ` <span class="tag">${esc(c.placa)}</span>` : ''}
+      <span class="dica">${c.versao ? `versão ${esc(c.versao)}` : 'sem versão publicada'}</span>
+      ${c.gravado ? `<span class="dica">última gravação pelo site: ${esc(fmtData(c.gravado.em))}</span>` : ''}
+    </button>`).join('');
+  if (carros.length === 1) abrirCarro(carros[0]._id);
+}
+
+// ------------------------------------------------------------------ carro
+async function abrirCarro(id) {
+  aviso('');
+  document.querySelectorAll('.card.carro').forEach((b) => b.classList.toggle('ativo', b.dataset.carro === id));
+  try {
+    carroAtual = await api(`cars/${id}`);
+  } catch (e) {
+    aviso(e.message);
+    return;
+  }
+  desenharCarro();
+}
+
+function desenharCarro() {
+  const c = carroAtual;
+  $('sec-carro').hidden = false;
+  $('carro-titulo').textContent = `${c.carro.nome}${c.carro.placa ? ` · ${c.carro.placa}` : ''}`;
+  if (!c.versao) {
+    $('versao').innerHTML = '<p class="dica">Ainda não há firmware publicado para este carro.</p>';
+    $('opcoes').innerHTML = '';
+    $('variante').textContent = '';
+    $('btn-gravar').disabled = true;
+    return;
+  }
+  const v = c.versao;
+  $('versao').innerHTML = `<dl class="info-build">
+    <dt>Versão</dt><dd class="mono">${esc(v.id)}</dd>
+    <dt>Base</dt><dd>Speeduino ${esc(v.base_tag)} (${esc(v.describe)})</dd>
+    ${v.placa ? `<dt>Placa da ECU</dt><dd>${esc(v.placa)}</dd>` : ''}
+    ${v.pin_layout ? `<dt>Layout na tune</dt><dd class="destaque">${esc(v.pin_layout)}</dd>` : ''}
+    ${v.notas ? `<dt>Notas</dt><dd>${esc(v.notas)}</dd>` : ''}
+    ${v.fixas.length ? `<dt>Sempre ligado</dt><dd>${v.fixas.map((f) => esc(f.nome)).join('<br>')}</dd>` : ''}
+  </dl>`;
+  $('opcoes').innerHTML = c.opcoes.length ? c.opcoes.map((o) => `
+    <label class="opcao${o.editavel ? '' : ' travada'}">
+      <input type="checkbox" data-flag="${esc(o.flag)}" ${o.valor ? 'checked' : ''} ${o.editavel ? '' : 'disabled'}>
+      <span><b>${esc(o.nome)}</b>${o.editavel ? '' : ' <span class="tag">travada</span>'}
+        <span class="dica">${esc(o.descricao)}</span>
+        ${o.aviso ? `<span class="alerta">${esc(o.aviso)}</span>` : ''}</span>
+    </label>`).join('') : '<p class="dica">Esta versão não tem opções para escolher.</p>';
+  desenharVariante();
+}
+
+function desenharVariante() {
+  const c = carroAtual;
+  const v = c.variante;
+  if (!v) {
+    $('variante').textContent = 'Essa combinação de opções não existe nesta versão.';
+    $('btn-gravar').disabled = true;
+    return;
+  }
+  const igual = c.gravado && c.gravado.sha256 === v.sha256 && c.gravado.releaseId === c.versao.id;
+  $('variante').textContent = [
+    `Firmware desta combinação: Flash ${v.uso.Flash?.split(' ')[0] || '?'}, RAM ${v.uso.RAM?.split(' ')[0] || '?'}.`,
+    igual ? `É o mesmo gravado pelo site em ${fmtData(c.gravado.em)}.` : '',
+  ].filter(Boolean).join(' ');
+  $('btn-gravar').disabled = gravando || !serialOk();
+}
+
+async function mudarOpcao(input) {
+  const flag = input.dataset.flag;
+  input.disabled = true;
+  try {
+    carroAtual = await api(`cars/${carroAtual.carro._id}`, { method: 'PUT', body: { escolha: { [flag]: input.checked } } });
+    aviso('');
+  } catch (e) {
+    input.checked = !input.checked;
+    aviso(e.message);
+  }
+  desenharCarro();
+}
+
+// ------------------------------------------------------------------ gravar
+function serialOk() {
+  return 'serial' in navigator || 'usb' in navigator;
+}
+
+async function gravar() {
+  const caixas = [...document.querySelectorAll('#checklist input')];
+  if (!caixas.every((c) => c.checked)) {
+    log('Marque os três itens antes de gravar.');
+    return;
+  }
+  const c = carroAtual;
+  if (!confirm(`Gravar o firmware ${c.versao.id} na ECU do ${c.carro.nome}?`)) return;
+  gravando = true;
+  $('btn-gravar').disabled = true;
+  caixas.forEach((x) => { x.disabled = true; });
+  $('grv-log').textContent = '';
+  try {
+    log('baixando o firmware…');
+    const h = await api(`cars/${c.carro._id}/hex`);
+    if (h.sha256 !== c.variante.sha256) throw new Error('as opções mudaram em outro lugar — recarregue a página');
+    document.querySelector('.grv-progresso').hidden = false;
+    await gravarFirmware(h.hex, {
+      sha256: h.sha256,
+      log,
+      onProgresso: (fase, feito, total) => {
+        $('grv-barra').style.width = `${(100 * feito) / total}%`;
+        $('grv-fase').textContent = `${fase} ${feito}/${total}`;
+      },
+    });
+    try {
+      await api(`cars/${c.carro._id}/flash`, { method: 'POST', body: { versao: h.versao, sha256: h.sha256 } });
+      log('✓ registrado no histórico de manutenções do carro');
+      aviso('Firmware gravado e conferido. Pode abrir o TunerStudio (mesmo projeto, mesma tune).', true);
+    } catch (e) {
+      log(`gravado, mas não consegui registrar no histórico: ${e.message}`);
+    }
+    carroAtual = await api(`cars/${c.carro._id}`);
+    desenharCarro();
+  } catch (e) {
+    if (e.name === 'NotFoundError') log('nenhuma porta escolhida');
+    else log(`ERRO: ${e.message}`);
+  } finally {
+    gravando = false;
+    caixas.forEach((x) => { x.disabled = false; });
+    if (carroAtual?.variante) $('btn-gravar').disabled = !serialOk();
+  }
+}
+
+// ---------------------------------------------------------------- eventos
+document.addEventListener('click', (ev) => {
+  const b = ev.target.closest('[data-carro]');
+  if (b && !gravando) abrirCarro(b.dataset.carro);
+});
+document.addEventListener('change', (ev) => {
+  if (ev.target.matches('#opcoes input[data-flag]')) mudarOpcao(ev.target);
+});
+$('btn-gravar').addEventListener('click', gravar);
+window.addEventListener('beforeunload', (ev) => {
+  if (gravando) { ev.preventDefault(); ev.returnValue = ''; }
+});
+
+if (!serialOk()) {
+  aviso('Este navegador não fala com a USB. Use o Chrome ou o Edge no computador.');
+}
+iniciar();

@@ -935,11 +935,13 @@ if (serialAvailable()) {
 resumeLogAfterReload();
 
 // ---- Firmware ----
-// A tela de firmware depende do backend local (/api/fw) e não vai pra
-// produção por enquanto (ver Dockerfile): sem ela, some o link.
+// O gravador online (gravar.html) vai pra produção; a tela de dev
+// (firmware.html, backend local /api/fw) não (ver Dockerfile): sem ela,
+// some só o link de dev.
+const firmwareDevLink = document.getElementById('firmware-dev-link');
 fetch('firmware.html', { method: 'HEAD' })
-  .then((r) => { if (!r.ok) els.firmwareSection.hidden = true; })
-  .catch(() => { els.firmwareSection.hidden = true; });
+  .then((r) => { if (!r.ok) firmwareDevLink.hidden = true; })
+  .catch(() => { firmwareDevLink.hidden = true; });
 
 // ---- PWA ----
 // Fora do localhost: em dev, o cache do service worker mostraria a versão
