@@ -95,14 +95,49 @@ test('retomada: mesmo arquivo, sem cabeçalho novo, Time contínuo', async () =>
   await withFakeSink(async (writes) => {
     const logger = new MslLogger();
     const start = Date.now() - 90_000; // começou há 1:30
-    await logger.resume({ name: '2026-12-20_10.00.00.msl', start, lambda2: false });
+    await logger.continueFile({ name: '2026-12-20_10.00.00.msl', start, lambda2: false });
     clearInterval(logger._timer);
     assert.ok(logger.isRecording());
-    assert.deepEqual(logger.state(), { name: '2026-12-20_10.00.00.msl', start, lambda2: false });
+    assert.deepEqual(logger.state(), { name: '2026-12-20_10.00.00.msl', start, lambda2: false, pausedMs: 0 });
     logger.updateSpeeduino(parsed());
     logger._writeRow();
     assert.equal(writes.length, 1); // só a linha
     const t = parseFloat(writes[0].split('\t')[0]);
     assert.ok(t >= 90 && t < 92, `Time ${t}`);
+  });
+});
+
+test('pausar e continuar várias vezes; o contador para na pausa', async () => {
+  await withFakeSink(async () => {
+    const logger = new MslLogger();
+    await logger.start();
+    clearInterval(logger._timer);
+    const t0 = Date.now();
+    const realNow = Date.now;
+    let now = t0;
+    Date.now = () => now;
+    try {
+      logger._startTime = t0;
+      now = t0 + 10_000;
+      logger.pause();
+      assert.ok(logger.isPaused());
+      now = t0 + 25_000; // 15 s pausado
+      assert.equal(logger.elapsedMs(), 10_000);
+      logger.resume();
+      assert.ok(!logger.isPaused());
+      now = t0 + 30_000;
+      assert.equal(logger.elapsedMs(), 15_000);
+      logger.pause(); // segunda pausa funciona
+      assert.ok(logger.isPaused());
+      now = t0 + 40_000;
+      logger.resume();
+      assert.ok(!logger.isPaused());
+      assert.equal(logger.elapsedMs(), 15_000);
+      // linha gravada usa o Time do início (pausas incluídas)
+      logger.updateSpeeduino({ ...parsed(), timestamp: now });
+      assert.equal(logger.state().pausedMs, 25_000);
+    } finally {
+      Date.now = realNow;
+    }
   });
 });

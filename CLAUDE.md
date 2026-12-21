@@ -77,6 +77,10 @@ O Chrome do Android tem WebSerial, mas só lista portas **Bluetooth**
   arquivo menor que o já gravado gera aviso (diagnóstico do log de 0 bytes
   que apareceu em 12/2026, causa ainda não confirmada). `freeze`/`pagehide`
   gravam log e consumo antes de o Chrome congelar ou descartar a página.
+  A retomada é `MslLogger.continueFile` — a 1ª versão chamava `resume` e
+  substituiu o `resume()` da pausa (dois métodos com o mesmo nome na
+  classe: vale o último): despausar quebrava. O contador da tela não conta
+  as pausas (`elapsedMs`); o Time do arquivo conta.
 - **Tela sempre ligada** (Wake Lock) enquanto houver conexão ou log: com a
   tela apagada o navegador suspende a aba e para poll e log. Só funciona com
   o app na frente.

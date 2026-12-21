@@ -281,6 +281,8 @@ export class MslLogger {
     this.rowCount = 0;
     this._name = null;
     this._withLambda2 = true;
+    this._pausedMs = 0;
+    this._pauseStart = null;
     // Chamado a cada flush gravado no aparelho, com o tamanho do arquivo.
     this.onFlushed = null;
 
@@ -332,9 +334,13 @@ export class MslLogger {
     return this._paused;
   }
 
-  /** Tempo desde o início da gravação (pausas incluídas, como o Time). */
+  /** Tempo gravado, sem as pausas (o contador da tela para na pausa). O
+   * Time do arquivo é outra coisa: conta do início, pausas incluídas. */
   elapsedMs() {
-    return this._recording ? Date.now() - this._startTime : 0;
+    if (!this._recording) return 0;
+    const now = Date.now();
+    const pausaAtual = this._paused && this._pauseStart ? now - this._pauseStart : 0;
+    return now - this._startTime - this._pausedMs - pausaAtual;
   }
 
   /** Pausa sem fechar o arquivo — o Time (relógio desde o start) continua
@@ -342,11 +348,19 @@ export class MslLogger {
    * duas linhas, não como se o trecho nunca tivesse acontecido. Sem efeito
    * se não estiver gravando. */
   pause() {
-    if (this._recording) this._paused = true;
+    if (!this._recording || this._paused) return;
+    this._paused = true;
+    this._pauseStart = Date.now();
   }
 
+  /** Sai da pausa. (A retomada do arquivo depois que o Android fecha o app é
+   * continueFile — um método resume(state) com o mesmo nome já substituiu
+   * este uma vez, e a pausa nunca mais saía.) */
   resume() {
+    if (!this._paused) return;
+    if (this._pauseStart) this._pausedMs += Date.now() - this._pauseStart;
     this._paused = false;
+    this._pauseStart = null;
   }
 
   /** Grava direto num arquivo escolhido pelo usuário? (computador). Sem
@@ -386,6 +400,8 @@ export class MslLogger {
 
     this._name = name;
     this._startTime = Date.now();
+    this._pausedMs = 0;
+    this._pauseStart = null;
     this.rowCount = 0;
     this._recording = true;
     this._paused = false;
@@ -398,19 +414,21 @@ export class MslLogger {
    * fechado (celular): nome, início (o Time segue contando dele, então a
    * parada vira um salto no Time) e se tem a coluna Lambda2. */
   state() {
-    return { name: this._name, start: this._startTime, lambda2: this._withLambda2 };
+    return { name: this._name, start: this._startTime, lambda2: this._withLambda2, pausedMs: this._pausedMs };
   }
 
   /** Continua um log do aparelho no mesmo arquivo (estado de state()), sem
    * cabeçalho novo. Só no celular: no computador o arquivo foi escolhido num
    * diálogo, que precisaria de um toque pra abrir de novo. */
-  async resume(state) {
+  async continueFile(state) {
     if (MslLogger.savesToChosenFile()) throw new Error('retomada só no armazenamento do aparelho');
     this._withLambda2 = !!state.lambda2;
     this._deviceSink = await DeviceSink.create(state.name);
     this._deviceSink.onFlushed = (size) => this.onFlushed?.(size);
     this._name = state.name;
     this._startTime = state.start;
+    this._pausedMs = Number.isFinite(state.pausedMs) ? state.pausedMs : 0;
+    this._pauseStart = null;
     this.rowCount = 0;
     this._recording = true;
     this._paused = false;
@@ -425,6 +443,7 @@ export class MslLogger {
   async stop() {
     this._recording = false;
     this._paused = false;
+    this._pauseStart = null;
     if (this._timer) {
       clearInterval(this._timer);
       this._timer = null;

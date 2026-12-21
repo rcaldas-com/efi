@@ -666,7 +666,7 @@ async function resumeLogAfterReload() {
     } else {
       if (st.size && size < st.size) msgs.push(`⚠ o arquivo tem ${fmtSize(size)}, mas ${fmtSize(st.size)} já tinham sido gravados`);
       try {
-        await mslLogger.resume(st);
+        await mslLogger.continueFile(st);
         saveLogState({ size });
         const gap = st.at ? ` (parado ${fmtElapsed(Date.now() - st.at)})` : '';
         msgs.unshift(`Log retomado no mesmo arquivo depois que o Android fechou o app${gap}`);
