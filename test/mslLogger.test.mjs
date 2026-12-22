@@ -137,8 +137,9 @@ test('retomada: mesmo arquivo, sem cabeçalho novo, Time contínuo', async () =>
     await logger.continueFile({ name: '2026-12-20_10.00.00.msl', start, lambda2: false });
     clearInterval(logger._timer);
     assert.ok(logger.isRecording());
-    // estado de versão anterior (sem vss/fuelTemp): arquivo sem essas colunas
-    assert.deepEqual(logger.state(), { name: '2026-12-20_10.00.00.msl', start, lambda2: false, vss: false, fuelTemp: false, pausedMs: 0 });
+    // estado de versão anterior (sem vss/fuelTemp/sd/obd): arquivo sem essas
+    // colunas, com as da Speeduino
+    assert.deepEqual(logger.state(), { name: '2026-12-20_10.00.00.msl', start, lambda2: false, vss: false, fuelTemp: false, sd: true, obd: null, pausedMs: 0 });
     logger.updateSpeeduino(parsed({ vssMode: 2, flexEnabled: true }));
     logger._writeRow();
     assert.equal(writes.length, 1); // só a linha

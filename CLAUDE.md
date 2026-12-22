@@ -121,11 +121,24 @@ O Chrome do Android tem WebSerial, mas só lista portas **Bluetooth**
   Desconectar manual esquece. Log ativo quando a aba morreu recomeça num
   arquivo novo ao reconectar (celular).
 - `elm327.js` / `speeduino.js` — porte de `Elm327Manager`/`SpeeduinoManager`,
-  mesmos PIDs, offsets, escalas e CRC32.
+  mesmos offsets, escalas e CRC32 da Speeduino.
+- **OBD2 de qualquer carro (12/2026)**: ao conectar, `detect()` lê os
+  bitmaps de PIDs suportados (0100/0120/0140/0160) e o protocolo; a sonda é
+  a melhor que o carro tem (`pickO2Sensors`: wideband por corrente 0x34+,
+  a do Omega 3.6, com a conversão do Android; wideband por tensão 0x24+;
+  ou sonda comum 0x14+, em volts — o Citroën C3 de um amigo). `OBD_PIDS`
+  tem os PIDs padrão com os **nomes de campo da Speeduino**. O
+  `obdPoller.js` é um modo só, qualquer tela, gravando ou não: sondas em
+  toda volta + o PID mais atrasado pro intervalo dele (rotação 150 ms,
+  temperatura 2 s, baro 10 s); PID que não responde 8× sai. Antes eram
+  dois modos (só wideband na tela de lambda/gravando; só RPM/temp no
+  painel): o log do C3 saía só com cabeçalho e o painel parava ao gravar.
+  Custo: a sonda cai de ~10 Hz pra ~6–7 Hz na USB. O menu mostra
+  protocolo, tipo de sonda e PIDs do carro (`#obd-info`, diagnóstico).
 - `dashboard.js` — porte de `DashboardView` em Canvas 2D. Leituras que
   dependem da tune só aparecem se ela tiver (lido ao conectar,
-  `readConfig()`): FLEX, ventoinha, CONSUMO (VSS ligado) e IAC (lenta por
-  passo ou PWM).
+  `readConfig()`): FLEX, CONSUMO (VSS ligado) e IAC (lenta por passo ou
+  PWM). A ventoinha é a luz da barra inferior.
 - **Consumo instantâneo** (`fuelFlowLph` em `speeduino.js`): a Speeduino não
   calcula; é o mesmo princípio do TunerStudio (duty × vazão × bicos), menos o
   tempo morto — `(PW1 − injOpen×batCorrection) × nSquirts × rpm/2 × bicos ×
@@ -152,8 +165,20 @@ O Chrome do Android tem WebSerial, mas só lista portas **Bluetooth**
   diferença, então reenviar não duplica. Offline acumula no localStorage.
   Vincular de novo começa outro vínculo do zero.
 - Barra inferior = tela de dirigir: REC grava sem abrir o menu (parar pede
-  confirmação), ECU/OBD com bolinha de estado. Menu em cartões com ícones.
-- `lambdaChart.js` — gráfico de lambda (sondas do OBD2).
+  confirmação); **uma bolinha só** pras conexões em uso (verde todas vivas,
+  amarela alguma reconectando); luz da **ventoinha** (só Speeduino com
+  controle de ventoinha na tune — o OBD2 padrão não tem); tensão e tempo de
+  gravação empilhados. Tem de caber em 360px gravando. Menu em cartões com
+  ícones; a versão (`js/version.js`) fica discreta no título do menu —
+  `dev` em dev; na imagem, o `Dockerfile` grava o commit curto se o build
+  passar `GIT_SHA`, senão um hash curto do conteúdo servido.
+- **Painel sem Speeduino**: MAP/TPS/ponto/baro/flex/lambda saem do OBD2 se
+  o carro tiver o PID (com Speeduino, vale ela); sonda comum aparece em
+  volts com rico/pobre; TRIM (curto/longo) só do OBD2. Ponto/Flex/Baro só
+  aparecem com a Speeduino lendo ou com o PID no OBD2.
+- `lambdaChart.js` — gráfico de lambda (sondas do OBD2 ou da Speeduino),
+  visível também gravando (o OBD2 não muda de modo por tela); modo `volts`
+  pra sonda comum (0–1 V, linha em 0,45 V).
 - `alerts.js` — `AlertManager`, só tensão baixa e água quente.
 - `mslLogger.js` — `MslLogger`, mesmas colunas/ordem (nomes do TunerStudio).
   Colunas opcionais, decididas no início do log e guardadas no estado da
@@ -162,8 +187,15 @@ O Chrome do Android tem WebSerial, mas só lista portas **Bluetooth**
   ECU ainda não lida, entram) e `Fuel Temp`/`GfuelTemp` (flex ligado na
   tune: temperatura da gasolina pela largura do pulso do sensor
   Continental). Sempre no fim, depois de `Advance _Current`.
-- `app.js` — dois loops de poll independentes (ELM327 respeita a tela ativa;
-  Speeduino roda sempre), troca de tela, alertas, log, wake lock.
+  **Log só com OBD2** (Speeduino não lendo no início e OBD2 conectado):
+  cabeçalho `OBD2: ELM327`, sem as colunas da Speeduino, e só as que o
+  carro tem (`ObdPoller.keys()`); no fim, as só do OBD2: `STFT`, `LTFT`,
+  `Engine Load`, `MAF`, `O2 Volts`, `O2 Volts 2`, `Fuel Rate`. Colunas
+  comuns às duas fontes: Speeduino, senão OBD2 (Advance _Current do OBD2
+  só sem Speeduino). O estado da retomada guarda `sd`/`obd`.
+- `app.js` — dois loops de poll independentes (ELM327 pelo `obdPoller.js`,
+  Speeduino), os dois rodando sempre, em qualquer tela; troca de tela,
+  alertas, log, wake lock.
 - Tela de firmware de dev: `firmware.html`, `firmware.js` (compilar,
   builds, inventário; backend local `/api/fw`). Fica fora da produção.
 - **Gravador online** (`gravar.html`, `gravar.js`, em produção desde

@@ -1,0 +1,109 @@
+// O que ler do OBD2 a cada volta do loop, pra qualquer carro.
+//
+// O ELM327 responde um PID por vez (~40–60 ms na USB, mais no Bluetooth),
+// então cada PID a mais derruba a frequência dos outros. Até 12/2026 o app
+// tinha dois modos: só as duas sondas wideband (tela de lambda ou
+// gravando), ou só RPM/água/ar/velocidade (painel) — feito pro Omega 3.6,
+// cuja injeção original tem wideband. Num carro sem wideband (Citroën C3,
+// sonda comum) o log saía vazio e o painel parava ao gravar.
+//
+// Agora é um modo só, independente da tela: as sondas (o que o carro tiver)
+// em toda volta, mais o PID mais atrasado em relação ao intervalo desejado
+// (OBD_PIDS[].ms) — rotação e MAP/TPS rápidos, temperaturas devagar. Sem
+// sonda, até 3 PIDs por volta. O painel, o gráfico e o log leem o mesmo
+// snapshot. Custo: a sonda cai de ~10 Hz pra ~6–7 Hz na USB.
+import { OBD_PIDS } from './elm327.js';
+
+// PID que não responde N vezes seguidas sai da lista (carro que não diz
+// quais tem, ou que diz e não responde): cada NO DATA custa um timeout.
+const MAX_FAILS = 8;
+const BATTERY = { key: 'batteryV', ms: 2000 };
+
+export class ObdPoller {
+  constructor(elm) {
+    this.elm = elm;
+    this.reset();
+  }
+
+  /** Depois de (re)conectar: refaz a lista com o que o carro tem. */
+  reset() {
+    this.items = [...OBD_PIDS.filter((d) => this.elm.has(d.pid)), BATTERY];
+    this.sensors = [...(this.elm.o2 ?? [])];
+    this.last = new Map();
+    this.fails = new Map();
+    this.values = {};
+    this.times = {};
+  }
+
+  /** Tipo da sonda do banco 1: 'current' | 'ratio' (wideband) | 'narrow' | null. */
+  get o2Kind() {
+    return this.sensors[0]?.kind ?? null;
+  }
+
+  /** Campos que este carro entrega (pras colunas do log). */
+  keys() {
+    const k = new Set(this.items.map((d) => d.key));
+    const [s1, s2] = this.sensors;
+    if (s1) k.add(s1.kind === 'narrow' ? 'o2V' : 'lambda');
+    if (s2) k.add(s2.kind === 'narrow' ? 'o2V2' : 'lambda2');
+    return k;
+  }
+
+  /** Até n itens vencidos, do mais atrasado (proporcional ao intervalo) pro menos. */
+  pick(now, n) {
+    return this.items
+      .map((d) => ({ d, late: (now - (this.last.get(d.key) ?? -Infinity)) / d.ms }))
+      .filter((x) => x.late >= 1)
+      .sort((a, b) => b.late - a.late)
+      .slice(0, n)
+      .map((x) => x.d);
+  }
+
+  _set(key, value, now) {
+    this.values[key] = value;
+    this.times[key] = now;
+  }
+
+  _fail(key, ok) {
+    const n = ok ? 0 : (this.fails.get(key) ?? 0) + 1;
+    this.fails.set(key, n);
+    return n >= MAX_FAILS;
+  }
+
+  /** Uma volta: sondas + os PIDs vencidos. */
+  async cycle(now = () => Date.now()) {
+    for (let i = 0; i < this.sensors.length; i++) {
+      const s = this.sensors[i];
+      if (!s) continue;
+      const r = await this.elm.readO2(s);
+      const t = now();
+      const ok = r.lambda != null || r.volts != null;
+      const suf = i === 0 ? '' : '2';
+      this._set(`lambda${suf}`, s.kind === 'narrow' ? null : r.lambda, t);
+      this._set(`o2V${suf}`, s.kind === 'narrow' ? r.volts : null, t);
+      // Sem a lista de suportados (carro não respondeu 0100), a sonda que
+      // nunca responde sai: banco 2 de motor com um banco só.
+      if (!this.elm.supported && this._fail(`o2_${i}`, ok)) this.sensors[i] = null;
+    }
+    const extras = this.sensors.some(Boolean) ? 1 : 3;
+    for (const d of this.pick(now(), extras)) {
+      const v = d === BATTERY ? await this.elm.readBatteryVoltage() : await this.elm.readPid(d);
+      const t = now();
+      this.last.set(d.key, t);
+      this._set(d.key, v, t);
+      if (this._fail(d.key, v != null)) this.items = this.items.filter((x) => x !== d);
+    }
+  }
+
+  /** Últimos valores, sem os velhos demais (cada um pelo próprio intervalo:
+   * baro a cada 10 s continua valendo; rotação de 2 s atrás não). */
+  snapshot(now = Date.now()) {
+    const out = { timestamp: now, o2Kind: this.o2Kind };
+    const ms = Object.fromEntries(this.items.map((d) => [d.key, d.ms]));
+    for (const [k, v] of Object.entries(this.values)) {
+      const limit = Math.max(1500, 3 * (ms[k] ?? 300));
+      out[k] = now - this.times[k] <= limit ? v : null;
+    }
+    return out;
+  }
+}

@@ -30,10 +30,12 @@ const SHELL = [
   'js/lambdaChart.js',
   'js/logWorker.js',
   'js/mslLogger.js',
+  'js/obdPoller.js',
   'js/odometer.js',
   'js/serial.js',
   'js/speeduino.js',
   'js/usbSerial.js',
+  'js/version.js',
 ];
 
 self.addEventListener('install', (event) => {

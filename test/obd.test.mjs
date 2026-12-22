@@ -1,0 +1,130 @@
+// OBD2 genérico: PIDs suportados, escolha da sonda, agendador e log só com
+// OBD2 (carro com a injeção original, ex. Citroën C3 com sonda comum).
+// Rodar: node --test  (Node 22+, sem dependências)
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { parseSupported, pidBytes, pickO2Sensors, OBD_PIDS, Elm327Manager } from '../src/js/elm327.js';
+import { ObdPoller } from '../src/js/obdPoller.js';
+import { MslLogger } from '../src/js/mslLogger.js';
+
+test('bitmap de suportados, inclusive com duas ECUs respondendo', () => {
+  // BE1FA813: 01 03 04 05 06 07 0C 0D 0E 0F 10 11 13 15 1C 1F 20
+  const s = parseSupported('4100BE1FA813', 0x00);
+  assert.deepEqual([...s].sort((a, b) => a - b),
+    [0x01, 0x03, 0x04, 0x05, 0x06, 0x07, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11, 0x13, 0x15, 0x1C, 0x1F, 0x20]);
+  const duas = parseSupported('4100BE1FA8134100000000011', 0x00);
+  assert.ok(duas.has(0x0C) && duas.has(0x20));
+  assert.equal(parseSupported(null, 0).size, 0);
+  assert.equal(parseSupported('NODATA', 0).size, 0);
+});
+
+test('bytes do PID e fórmulas padrão', () => {
+  assert.deepEqual(pidBytes('410C1AF8', 0x0C, 2), [0x1A, 0xF8]);
+  assert.equal(pidBytes('410C1A', 0x0C, 2), null);
+  const f = (pid, ...b) => OBD_PIDS.find((d) => d.pid === pid).f(...b);
+  assert.equal(f(0x0C, 0x1A, 0xF8), 1726);
+  assert.equal(f(0x05, 107), 67);
+  assert.equal(f(0x0E, 148), 10);
+  assert.equal(f(0x06, 128), 0);
+  assert.ok(Math.abs(f(0x06, 140) - 9.375) < 1e-9);
+  assert.ok(Math.abs(f(0x11, 255) - 100) < 1e-9);
+});
+
+test('sonda: wideband por corrente > por tensão > comum; banco 2 pelo mapa', () => {
+  assert.deepEqual(pickO2Sensors(null), [{ pid: 0x34, kind: 'current' }, { pid: 0x38, kind: 'current' }]);
+  // C3: só sonda comum, banco 1 (0x14 antes, 0x15 depois do catalisador)
+  assert.deepEqual(pickO2Sensors(new Set([0x13, 0x14, 0x15])), [{ pid: 0x14, kind: 'narrow' }, null]);
+  assert.deepEqual(pickO2Sensors(new Set([0x13, 0x24, 0x28])), [{ pid: 0x24, kind: 'ratio' }, { pid: 0x28, kind: 'ratio' }]);
+  assert.deepEqual(pickO2Sensors(new Set([0x1D, 0x14, 0x16])), [{ pid: 0x14, kind: 'narrow' }, { pid: 0x16, kind: 'narrow' }]);
+});
+
+/** ELM327 falso: responde pelos valores dados, NO DATA no resto. */
+function fakeElm(supported, answers) {
+  const elm = new Elm327Manager();
+  elm.supported = supported;
+  elm.o2 = pickO2Sensors(supported);
+  elm.connected = true;
+  elm.queries = [];
+  elm.queryPid = async (cmd) => { elm.queries.push(cmd); return answers[cmd] ?? null; };
+  elm.readBatteryVoltage = async () => { elm.queries.push('ATRV'); return 14.1; };
+  return elm;
+}
+
+const C3 = new Set([0x04, 0x05, 0x06, 0x07, 0x0C, 0x0D, 0x0E, 0x0F, 0x11, 0x13, 0x14, 0x15]);
+const C3_ANSWERS = {
+  '010C': '410C2014', '010D': '410D47', '0105': '41056B', '010F': '410F54', '0111': '41113A',
+  '010E': '410E94', '0104': '410460', '0106': '41068C', '0107': '410779', '0114': '411490FF',
+};
+
+test('C3: lê sonda comum toda volta e reveza os outros PIDs', async () => {
+  const elm = fakeElm(C3, C3_ANSWERS);
+  const p = new ObdPoller(elm);
+  assert.equal(p.o2Kind, 'narrow');
+  assert.ok(!p.items.some((d) => d.key === 'mapKpa'), 'sem MAP no C3');
+  let t = 0;
+  for (let i = 0; i < 40; i++) { await p.cycle(() => t); t += 100; }
+  const s = p.snapshot(t);
+  assert.equal(s.rpm, 2053);
+  assert.equal(s.vssKmh, 71);
+  assert.equal(s.coolantC, 67);
+  assert.equal(s.iatC, 44);
+  assert.equal(s.advanceDeg, 10);
+  assert.ok(Math.abs(s.o2V - 0.72) < 1e-9);
+  assert.equal(s.lambda, null);
+  assert.equal(s.batteryV, 14.1);
+  // sonda em toda volta; rotação bem mais que temperatura
+  const n = (c) => elm.queries.filter((q) => q === c).length;
+  assert.equal(n('0114'), 40);
+  assert.ok(n('010C') > 3 * n('0105'), `rpm ${n('010C')} × água ${n('0105')}`);
+  assert.deepEqual([...p.keys()].sort(), ['advanceDeg', 'batteryV', 'coolantC', 'iatC', 'loadPct', 'ltftPct', 'o2V', 'rpm', 'stftPct', 'tpsPct', 'vssKmh']);
+});
+
+test('PID que não responde sai da lista; snapshot descarta o velho', async () => {
+  const elm = fakeElm(new Set([0x0C, 0x0B]), { '010C': '410C1F40' });
+  const p = new ObdPoller(elm);
+  let t = 0;
+  for (let i = 0; i < 60; i++) { await p.cycle(() => t); t += 300; }
+  assert.ok(!p.items.some((d) => d.key === 'mapKpa'));
+  assert.equal(p.snapshot(t).rpm, 2000);
+  assert.equal(p.snapshot(t + 5000).rpm, null);
+});
+
+test('log só com OBD2: cabeçalho próprio, sem colunas da Speeduino', async () => {
+  const { DeviceSink } = await import('../src/js/mslLogger.js');
+  const orig = MslLogger.savesToChosenFile;
+  const create = DeviceSink.create;
+  const writes = [];
+  MslLogger.savesToChosenFile = () => false;
+  DeviceSink.create = async (name) => ({ name, write: (x) => writes.push(x), _flush() {}, mode: 'worker' });
+  try {
+    const elm = fakeElm(C3, C3_ANSWERS);
+    const p = new ObdPoller(elm);
+    let t = Date.now();
+    for (let i = 0; i < 40; i++) { await p.cycle(() => t); t += 100; }
+    const logger = new MslLogger();
+    logger.setObdKeys(p.keys());
+    logger.updateObd(p.snapshot(Date.now()));
+    await logger.start();
+    clearInterval(logger._timer);
+    logger._writeRow();
+    const lines = writes.join('').split('\n');
+    assert.equal(lines[0], 'OBD2: ELM327');
+    const names = lines[3].split('\t');
+    const row = lines[5].split('\t');
+    assert.deepEqual(names, ['Time', 'RPM', 'TPS', 'CLT', 'IAT', 'Battery V', 'Advance _Current',
+      'Wheel Speed (kph)', 'STFT', 'LTFT', 'Engine Load', 'O2 Volts']);
+    assert.equal(lines[4].split('\t').length, names.length);
+    assert.equal(row.length, names.length);
+    const c = (n) => row[names.indexOf(n)];
+    assert.equal(c('RPM'), '2053');
+    assert.equal(c('Wheel Speed (kph)'), '71');
+    assert.equal(c('O2 Volts'), '0.720');
+    assert.equal(c('Advance _Current'), '10.0');
+    assert.equal(c('STFT'), '9.4');
+    assert.equal(logger.state().sd, false);
+    assert.deepEqual(new Set(logger.state().obd), p.keys());
+  } finally {
+    MslLogger.savesToChosenFile = orig;
+    DeviceSink.create = create;
+  }
+});

@@ -53,6 +53,10 @@ const COLUMN_NAMES = [
   // Temperatura da gasolina e a correção por ela (sensor flex Continental,
   // pela largura do pulso). Só com o flex ligado na tune.
   'Fuel Temp', 'GfuelTemp',
+  // Só do OBD2 (carro com a injeção original, sem Speeduino): trims de
+  // combustível, carga, MAF, tensão da sonda comum e vazão de combustível.
+  // Cada uma só entra se o carro tem o PID.
+  'STFT', 'LTFT', 'Engine Load', 'MAF', 'O2 Volts', 'O2 Volts 2', 'Fuel Rate',
 ];
 // Colunas que só entram no arquivo em certos casos, decididos no início do
 // log (cabeçalho e linhas têm de ter as mesmas colunas até o fim):
@@ -64,8 +68,26 @@ const COLUMN_NAMES = [
 //   conectada, entram — zero não trava leitor, vazio travava).
 // - Fuel Temp/GfuelTemp: só com o flex ligado na tune.
 const LAMBDA2_COL = 12;
-const VSS_COLS = [COLUMN_NAMES.indexOf('Wheel Speed (kph)'), COLUMN_NAMES.indexOf('Gear')];
-const FUEL_TEMP_COLS = [COLUMN_NAMES.indexOf('Fuel Temp'), COLUMN_NAMES.indexOf('GfuelTemp')];
+const col = (n) => COLUMN_NAMES.indexOf(n);
+const VSS_COLS = [col('Wheel Speed (kph)'), col('Gear')];
+const FUEL_TEMP_COLS = [col('Fuel Temp'), col('GfuelTemp')];
+// Colunas que também saem do OBD2 (mesmo significado; campo do ObdPoller).
+// Com Speeduino vale a Speeduino; sem ela, o OBD2. Lambda/Lambda2 têm regra
+// própria (a sonda do OBD2 vem antes, ver _writeRow).
+const OBD_SHARED = {
+  [col('RPM')]: 'rpm', [col('MAP')]: 'mapKpa', [col('TPS')]: 'tpsPct',
+  [col('CLT')]: 'coolantC', [col('IAT')]: 'iatC', [col('Baro Pressure')]: 'baroKpa',
+  [col('Lambda Target')]: 'lambdaTarget', [col('Lambda')]: 'lambda', [col('Ethanol')]: 'ethanolPct',
+  [col('Battery V')]: 'batteryV', [col('Advance _Current')]: 'advanceDeg',
+  [col('Wheel Speed (kph)')]: 'vssKmh',
+};
+// Só do OBD2.
+const OBD_ONLY = {
+  [col('STFT')]: 'stftPct', [col('LTFT')]: 'ltftPct', [col('Engine Load')]: 'loadPct',
+  [col('MAF')]: 'mafGs', [col('O2 Volts')]: 'o2V', [col('O2 Volts 2')]: 'o2V2',
+  [col('Fuel Rate')]: 'fuelRateLph',
+};
+const OBD_STALE_MS = 1000; // dado do OBD2 mais velho que isso: linha sem ele
 const COLUMN_UNITS = [
   's', 'rpm', 'kpa', '%', '', '', 'kpa', '%',
   '%', '%', 'O2', 'O2', 'O2', '%',
@@ -74,6 +96,7 @@ const COLUMN_UNITS = [
   '%', '%', '%', 'ms', 'V', '', 'deg',
   'km/h', '',
   'C', '%',
+  '%', '%', '%', 'g/s', 'V', 'V', 'L/h',
 ];
 
 /** Baixa um arquivo pelo navegador (no Android cai em Downloads). Tipo
@@ -308,6 +331,10 @@ export class MslLogger {
     this._lambda1 = null;
     this._lambda2 = null;
     this._speeduinoData = null;
+    this._obd = null;
+    // Campos que o OBD2 lê neste carro (ObdPoller.keys()), pra decidir as
+    // colunas no início do log; null = sem OBD2 conectado.
+    this._obdKeys = null;
 
     // Encadeia os writes — createWritable() não garante ordem entre
     // chamadas concorrentes de write(), e um tick pode disparar antes do
@@ -322,6 +349,18 @@ export class MslLogger {
   updateObd2Lambda(bank1, bank2) {
     this._lambda1 = bank1;
     this._lambda2 = bank2;
+  }
+
+  /** Chamado pelo loop do OBD2 a cada volta, com o ObdPoller.snapshot()
+   * (campos com o nome da Speeduino, mais trims/MAF/sonda comum). */
+  updateObd(data) {
+    this._obd = data;
+    this.updateObd2Lambda(data?.lambda ?? null, data?.lambda2 ?? null);
+  }
+
+  /** Quais campos o OBD2 lê neste carro (null = OBD2 desconectado). */
+  setObdKeys(keys) {
+    this._obdKeys = keys ? [...keys] : null;
   }
 
   /** Chamado pelo loop de poll da Speeduino a cada leitura. */
@@ -391,13 +430,20 @@ export class MslLogger {
   async start() {
     const filename = `${this._formatTimestamp(new Date())}.msl`;
     const sd = this._speeduinoData;
+    const sdFresh = sd && Date.now() - sd.timestamp <= SPEEDUINO_STALE_MS;
+    // Sem Speeduino lendo e com OBD2 conectado: log só do OBD2, sem as
+    // colunas da Speeduino (vazias o arquivo inteiro travavam leitor). Sem
+    // nenhum dos dois (log começando antes de conectar), como sempre foi.
+    const withSd = !!sdFresh || !this._obdKeys;
     this._setColumns({
       lambda2: this._lambda2 != null,
       vss: sd?.vssConfigured !== false,
       fuelTemp: sd?.fuelTempC != null,
+      sd: withSd,
+      obd: this._obdKeys,
     });
     const header =
-      'speeduino 202501: Speeduino 2025.01.7\n' +
+      (withSd ? 'speeduino 202501: Speeduino 2025.01.7\n' : 'OBD2: ELM327\n') +
       `Capture Date: ${new Date().toString()}, File author: efi\n` +
       '#\n' +
       this._columns(COLUMN_NAMES).join('\t') + '\n' +
@@ -441,6 +487,8 @@ export class MslLogger {
       lambda2: this._withLambda2,
       vss: this._withVss,
       fuelTemp: this._withFuelTemp,
+      sd: this._withSd,
+      obd: this._obdCols,
       pausedMs: this._pausedMs,
     };
   }
@@ -450,9 +498,12 @@ export class MslLogger {
    * diálogo, que precisaria de um toque pra abrir de novo. */
   async continueFile(state) {
     if (MslLogger.savesToChosenFile()) throw new Error('retomada só no armazenamento do aparelho');
-    // Estado gravado por versão anterior não tem vss/fuelTemp: o arquivo
-    // dela também não tem essas colunas.
-    this._setColumns({ lambda2: !!state.lambda2, vss: !!state.vss, fuelTemp: !!state.fuelTemp });
+    // Estado gravado por versão anterior não tem vss/fuelTemp/obd: o arquivo
+    // dela também não tem essas colunas (e tem as da Speeduino).
+    this._setColumns({
+      lambda2: !!state.lambda2, vss: !!state.vss, fuelTemp: !!state.fuelTemp,
+      sd: state.sd !== false, obd: Array.isArray(state.obd) ? state.obd : null,
+    });
     this._deviceSink = await DeviceSink.create(state.name);
     this._deviceSink.onFlushed = (size) => this.onFlushed?.(size);
     this._name = state.name;
@@ -466,15 +517,25 @@ export class MslLogger {
     return state.name;
   }
 
-  _setColumns({ lambda2, vss, fuelTemp }) {
+  _setColumns({ lambda2, vss, fuelTemp, sd = true, obd = null }) {
     this._withLambda2 = lambda2;
     this._withVss = vss;
     this._withFuelTemp = fuelTemp;
-    this._skipCols = new Set([
-      ...(lambda2 ? [] : [LAMBDA2_COL]),
-      ...(vss ? [] : VSS_COLS),
-      ...(fuelTemp ? [] : FUEL_TEMP_COLS),
-    ]);
+    this._withSd = sd;
+    this._obdCols = obd ? [...obd] : null;
+    const obdHas = new Set(obd ?? []);
+    const skip = new Set();
+    COLUMN_NAMES.forEach((_, i) => {
+      if (i === 0) return; // Time
+      if (i === LAMBDA2_COL) { if (!lambda2) skip.add(i); return; }
+      if (i in OBD_ONLY) { if (!obdHas.has(OBD_ONLY[i])) skip.add(i); return; }
+      let fromSd = sd;
+      if (VSS_COLS.includes(i)) fromSd = sd && vss;
+      if (FUEL_TEMP_COLS.includes(i)) fromSd = sd && fuelTemp;
+      const fromObd = i in OBD_SHARED && obdHas.has(OBD_SHARED[i]);
+      if (!fromSd && !fromObd) skip.add(i);
+    });
+    this._skipCols = skip;
   }
 
   _columns(values) {
@@ -525,7 +586,12 @@ export class MslLogger {
     // linha inteira fica de fora — o salto no Time mostra o buraco.
     const fresh = this._speeduinoData;
     const sd = fresh && now - fresh.timestamp <= SPEEDUINO_STALE_MS ? fresh : null;
-    if (!sd && this._lambda1 == null && this._lambda2 == null) return;
+    const obdFresh = this._obd;
+    const obd = obdFresh && now - obdFresh.timestamp <= OBD_STALE_MS ? obdFresh : null;
+    if (!sd && !obd && this._lambda1 == null && this._lambda2 == null) return;
+    // Campo que existe nas duas fontes: Speeduino, senão OBD2.
+    const v = (sdKey, obdKey = sdKey) => sd?.[sdKey] ?? obd?.[obdKey] ?? null;
+    const num = (x, digits = 0) => (x != null ? (digits ? x.toFixed(digits) : String(Math.round(x))) : '');
     const t = (now - this._startTime) / 1000;
     // Lambda: sonda do OBD2 (banco 1) quando há ELM327 lendo; sem ele, a
     // sonda da própria Speeduino — carro só com Speeduino (Omega 2.2) tem a
@@ -534,22 +600,22 @@ export class MslLogger {
 
     const fields = [
       t.toFixed(3),
-      sd?.rpm != null ? String(sd.rpm) : '',
-      sd?.mapKpa != null ? String(Math.round(sd.mapKpa)) : '',
-      sd?.tpsPct != null ? sd.tpsPct.toFixed(1) : '',
-      sd?.coolantC != null ? String(Math.round(sd.coolantC)) : '',
-      sd?.iatC != null ? String(Math.round(sd.iatC)) : '',
-      sd?.baroKpa != null ? String(Math.round(sd.baroKpa)) : '',
+      num(v('rpm')),
+      num(v('mapKpa')),
+      num(v('tpsPct'), 1),
+      num(v('coolantC')),
+      num(v('iatC')),
+      num(v('baroKpa')),
       sd?.baroCorrectionPct != null ? String(sd.baroCorrectionPct) : '',
       sd?.veCurr != null ? String(sd.veCurr) : '',
       sd?.gammaE != null ? String(sd.gammaE) : '',
-      sd?.lambdaTarget != null ? sd.lambdaTarget.toFixed(3) : '',
+      num(v('lambdaTarget'), 3),
       lambda1 != null ? lambda1.toFixed(3) : '',
       this._lambda2 != null ? this._lambda2.toFixed(3) : '',
       // O limite de detonação anda junto com o teor de álcool do tanque —
       // mas isso é a tabela de VE, não a de ponto (que não entra aqui);
       // etanol continua útil pra separar tanque a tanque.
-      sd?.ethanolPct != null ? String(sd.ethanolPct) : '',
+      num(v('ethanolPct')),
       sd?.rpmDot != null ? String(sd.rpmDot) : '',
       sd?.mapDot != null ? String(sd.mapDot) : '',
       sd?.tpsDot != null ? String(sd.tpsDot) : '',
@@ -561,13 +627,21 @@ export class MslLogger {
       sd?.warmupPct != null ? String(sd.warmupPct) : '',
       sd?.egoCorrPct != null ? String(sd.egoCorrPct) : '',
       sd?.pw1Ms != null ? sd.pw1Ms.toFixed(3) : '',
-      sd?.batteryV != null ? sd.batteryV.toFixed(1) : '',
+      num(v('batteryV'), 1),
       sd?.syncLossCount != null ? String(sd.syncLossCount) : '',
-      sd?.advanceDeg != null ? String(sd.advanceDeg) : '',
-      sd?.vssKmh != null ? String(sd.vssKmh) : '',
+      sd?.advanceDeg != null ? String(sd.advanceDeg) : (obd?.advanceDeg != null ? obd.advanceDeg.toFixed(1) : ''),
+      num(v('vssKmh')),
       sd?.gear != null ? String(sd.gear) : '',
       sd?.fuelTempC != null ? String(sd.fuelTempC) : '',
       sd?.fuelTempCorrPct != null ? String(sd.fuelTempCorrPct) : '',
+      // Só do OBD2.
+      num(obd?.stftPct, 1),
+      num(obd?.ltftPct, 1),
+      num(obd?.loadPct, 1),
+      num(obd?.mafGs, 2),
+      num(obd?.o2V, 3),
+      num(obd?.o2V2, 3),
+      num(obd?.fuelRateLph, 2),
     ];
     const line = this._columns(fields).join('\t') + '\n';
     this.rowCount++;

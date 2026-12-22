@@ -1,11 +1,24 @@
 // Gráfico de lambda em tempo real — porte pixel a pixel do
 // LambdaChartView.java (Canvas do Android → Canvas 2D do navegador, a API é
 // deliberadamente parecida). Mesma escala Y fixa (0,7–1,3), mesmas cores por
-// faixa, mesmas linhas de referência, mesmo limite de 100 pontos.
+// faixa, mesmas linhas de referência, mesmo limite de 100 pontos. Mais o
+// modo 'volts' pra sonda comum (OBD2 de carro sem wideband).
 
 const MAX_POINTS = 100;
-const Y_MIN = 0.7;
-const Y_MAX = 1.3;
+
+// Duas escalas: lambda (wideband, escala do Android) e tensão da sonda comum
+// (narrowband, 0–1 V: acima de ~0,45 V rico, abaixo pobre — não dá lambda,
+// só o lado; é o que um carro original sem wideband tem, ex. Citroën C3).
+const SCALES = {
+  lambda: {
+    min: 0.7, max: 1.3, step: 0.1, digits: 1, fmt: (v) => v.toFixed(3),
+    refs: [{ v: 0.9, color: '#FF9800', label: '0.9' }, { v: 1.1, color: '#2196F3', label: '1.10' }],
+  },
+  volts: {
+    min: 0, max: 1.0, step: 0.1, digits: 1, fmt: (v) => `${v.toFixed(2)} V`,
+    refs: [{ v: 0.45, color: '#81C784', label: '0.45 V' }],
+  },
+};
 
 const COLOR_STOICH = '#81C784';
 const COLOR_RICH = '#64B5F6';
@@ -34,6 +47,14 @@ function withAlpha(hex, alpha01) {
 
 // Mesmos limiares do Android: <0.88 ou >1.15 = extremo; <0.98 = rico;
 // >1.02 = pobre; senão estequiométrico.
+// Sonda comum: alta = rico (azul), baixa = pobre (amarelo), meio = troca.
+function voltsColor(v, line) {
+  if (v == null) return line ? COLOR_STOICH_LINE : COLOR_STOICH;
+  if (v > 0.6) return line ? COLOR_RICH_LINE : COLOR_RICH;
+  if (v < 0.3) return line ? COLOR_LEAN_LINE : COLOR_LEAN;
+  return line ? COLOR_STOICH_LINE : COLOR_STOICH;
+}
+
 function lineColorFor(lambda) {
   if (lambda == null) return COLOR_STOICH_LINE;
   if (lambda < 0.88 || lambda > 1.15) return COLOR_EXTREME_LINE;
@@ -63,6 +84,7 @@ export class LambdaChartView {
     this.ctx = canvas.getContext('2d');
     this.seriesLambda1 = [];
     this.seriesLambda2 = [];
+    this.mode = 'lambda';
 
     this._resize();
     this._resizeObserver = new ResizeObserver(() => this._resize());
@@ -95,6 +117,28 @@ export class LambdaChartView {
     this._draw();
   }
 
+  /** 'lambda' (wideband) ou 'volts' (sonda comum). Trocar limpa a série. */
+  setMode(mode) {
+    const m = mode === 'volts' ? 'volts' : 'lambda';
+    if (m === this.mode) return;
+    this.mode = m;
+    this.clearData();
+  }
+
+  get _scale() { return SCALES[this.mode]; }
+
+  _y(val, chartTop, chartH) {
+    const { min, max } = this._scale;
+    const c = Math.max(min, Math.min(max, val));
+    return chartTop + chartH * (1 - (c - min) / (max - min));
+  }
+
+  _colors(v) {
+    return this.mode === 'volts'
+      ? { line: voltsColor(v, true), text: voltsColor(v, false) }
+      : { line: lineColorFor(v), text: textColorFor(v) };
+  }
+
   _draw() {
     const ctx = this.ctx;
     const rect = this.canvas.getBoundingClientRect();
@@ -111,58 +155,45 @@ export class LambdaChartView {
     ctx.fillStyle = COLOR_BG;
     ctx.fillRect(0, 0, w, h);
 
-    // Grid: 0,7 a 1,3, passo 0,1
+    // Grade e linhas de referência da escala ativa.
+    const sc = this._scale;
     ctx.strokeStyle = 'rgba(255,255,255,0.2)';
     ctx.lineWidth = 0.5;
     ctx.font = '13px sans-serif';
     ctx.fillStyle = '#999999';
     ctx.textAlign = 'right';
-    for (let i = 0; i <= 6; i++) {
-      const val = Y_MIN + i * 0.1;
-      const y = chartTop + chartH * (1 - (val - Y_MIN) / (Y_MAX - Y_MIN));
+    const steps = Math.round((sc.max - sc.min) / sc.step);
+    for (let i = 0; i <= steps; i++) {
+      const val = sc.min + i * sc.step;
+      const y = this._y(val, chartTop, chartH);
       ctx.beginPath();
       ctx.moveTo(chartLeft, y);
       ctx.lineTo(chartRight, y);
       ctx.stroke();
-      ctx.fillText(val.toFixed(1), chartLeft - 6, y + 4);
+      ctx.fillText(val.toFixed(sc.digits), chartLeft - 6, y + 4);
     }
 
-    // Referência λ=0.9 (laranja tracejada)
-    const yRef09 = chartTop + chartH * (1 - (0.9 - Y_MIN) / (Y_MAX - Y_MIN));
-    ctx.save();
-    ctx.setLineDash([10, 6]);
-    ctx.strokeStyle = '#FF9800';
-    ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    ctx.moveTo(chartLeft, yRef09);
-    ctx.lineTo(chartRight, yRef09);
-    ctx.stroke();
-    ctx.restore();
-    ctx.textAlign = 'left';
-    ctx.font = '11px sans-serif';
-    ctx.fillStyle = '#FF9800';
-    ctx.fillText('0.9', chartRight - 30, yRef09 - 4);
-
-    // Referência λ=1.10 (azul tracejada)
-    const yRef110 = chartTop + chartH * (1 - (1.1 - Y_MIN) / (Y_MAX - Y_MIN));
-    ctx.save();
-    ctx.setLineDash([10, 6]);
-    ctx.strokeStyle = '#2196F3';
-    ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    ctx.moveTo(chartLeft, yRef110);
-    ctx.lineTo(chartRight, yRef110);
-    ctx.stroke();
-    ctx.restore();
-    ctx.fillStyle = '#2196F3';
-    ctx.fillText('1.10', chartRight - 34, yRef110 - 4);
+    for (const ref of sc.refs) {
+      const y = this._y(ref.v, chartTop, chartH);
+      ctx.save();
+      ctx.setLineDash([10, 6]);
+      ctx.strokeStyle = ref.color;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(chartLeft, y);
+      ctx.lineTo(chartRight, y);
+      ctx.stroke();
+      ctx.restore();
+      ctx.textAlign = 'left';
+      ctx.font = '11px sans-serif';
+      ctx.fillStyle = ref.color;
+      ctx.fillText(ref.label, chartRight - ctx.measureText(ref.label).width - 4, y - 4);
+    }
 
     const lastL1 = lastNonNull(this.seriesLambda1);
     const lastL2 = lastNonNull(this.seriesLambda2);
-    const color1Line = lineColorFor(lastL1);
-    const color1Text = textColorFor(lastL1);
-    const color2Line = lineColorFor(lastL2);
-    const color2Text = textColorFor(lastL2);
+    const { line: color1Line, text: color1Text } = this._colors(lastL1);
+    const { line: color2Line, text: color2Text } = this._colors(lastL2);
 
     if (this.seriesLambda1.length) {
       this._drawSeriesWithFill(this.seriesLambda1, color1Line, chartLeft, chartTop, chartW, chartH, chartBottom);
@@ -178,11 +209,11 @@ export class LambdaChartView {
     ctx.textAlign = 'center';
 
     if (lastL1 != null) {
-      this._drawAnnotationCentered(`B1: ${lastL1.toFixed(3)}`, centerX, annotY, color1Text);
+      this._drawAnnotationCentered(`B1: ${sc.fmt(lastL1)}`, centerX, annotY, color1Text);
       annotY += 40;
     }
     if (lastL2 != null) {
-      this._drawAnnotationCentered(`B2: ${lastL2.toFixed(3)}`, centerX, annotY, color2Text);
+      this._drawAnnotationCentered(`B2: ${sc.fmt(lastL2)}`, centerX, annotY, color2Text);
     }
   }
 
@@ -198,8 +229,7 @@ export class LambdaChartView {
       const val = series[i];
       if (val == null) continue;
       const x = chartLeft + (chartW * i) / Math.max(1, MAX_POINTS - 1);
-      const clamped = Math.max(Y_MIN, Math.min(Y_MAX, val));
-      const y = chartTop + chartH * (1 - (clamped - Y_MIN) / (Y_MAX - Y_MIN));
+      const y = this._y(val, chartTop, chartH);
       if (!started) {
         path.moveTo(x, y);
         firstX = x;

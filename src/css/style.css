@@ -79,8 +79,8 @@ body {
   flex: 0 0 auto;
   display: flex;
   align-items: center;
-  gap: 4px;
-  padding: 0 6px;
+  gap: 2px;
+  padding: 0 4px;
   height: 68px;
   background: var(--bar);
   border-top: 1px solid var(--line);
@@ -95,9 +95,10 @@ body {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 58px;
+  flex: 0 0 auto;
+  min-width: 48px;
   height: 58px;
-  padding: 0 10px;
+  padding: 0 4px;
   border: none;
   border-radius: 10px;
   background: transparent;
@@ -130,7 +131,8 @@ body {
 }
 
 .bar-rec-time {
-  font-size: 18px;
+  flex: 0 0 auto;
+  font-size: 17px;
   font-weight: bold;
   font-variant-numeric: tabular-nums;
   color: var(--red);
@@ -144,30 +146,71 @@ body {
   color: var(--amber);
 }
 
-.bar-voltage {
-  font-size: 20px;
-  color: rgba(255, 255, 255, 0.8);
-  padding: 0 6px;
-}
-
-/* ECU / OBD: bolinha verde (conectado), amarela piscando (reconectando),
-   cinza (desligado). Tocar abre o menu. */
-#bar-links {
+.bar-stack {
+  flex: 0 0 auto;
   display: flex;
-  gap: 6px;
+  flex-direction: column;
+  align-items: flex-end;
+  justify-content: center;
+  padding: 0 4px;
+  line-height: 1.15;
 }
 
+.bar-voltage {
+  white-space: nowrap;
+  font-size: 19px;
+  color: rgba(255, 255, 255, 0.8);
+}
+
+/* Gravando: os dois um pouco menores pra caber nas duas linhas. */
+.bar-stack:has(.bar-rec-time:not([hidden])) .bar-voltage {
+  font-size: 16px;
+}
+
+/* Conexões numa bolinha só (ECU e/ou OBD, as que estiverem em uso): verde
+   todas vivas, amarela piscando alguma reconectando, cinza nenhuma. Tocar
+   abre o menu. Área de toque maior que a bolinha. */
 .link-chip {
+  flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 6px 10px;
-  border-radius: 16px;
-  background: rgba(255, 255, 255, 0.06);
-  color: rgba(255, 255, 255, 0.8);
-  font-size: 15px;
-  font-weight: bold;
+  justify-content: center;
+  width: 34px;
+  height: 58px;
   cursor: pointer;
+}
+
+.link-chip .dot {
+  width: 14px;
+  height: 14px;
+}
+
+/* Ventoinha (Speeduino com controle de ventoinha na tune): só uma luz —
+   ciano ligada, apagada desligada. */
+.bar-fan {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 58px;
+  font-size: 22px;
+  color: rgba(255, 255, 255, 0.18);
+}
+
+.bar-fan[hidden] {
+  display: none;
+}
+
+.bar-fan.on {
+  color: #4DD0E1;
+}
+
+.app-version {
+  margin-left: 8px;
+  font-size: 12px;
+  font-weight: normal;
+  color: var(--faint);
 }
 
 .link-chip[hidden] {

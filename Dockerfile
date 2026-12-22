@@ -12,4 +12,12 @@ COPY src /usr/share/nginx/html
 # stk500v2.js/flasher.js e o btPanel.js.
 RUN rm -f /usr/share/nginx/html/firmware.html \
           /usr/share/nginx/html/js/firmware.js
+# Versão mostrada no topo do menu (js/version.js): o commit curto se o build
+# passar --build-arg GIT_SHA=..., senão um hash curto do conteúdo servido
+# (determinístico: muda quando algum arquivo muda).
+ARG GIT_SHA=
+RUN cd /usr/share/nginx/html && \
+    h=$(find . -type f ! -path ./js/version.js | sort | xargs sha256sum | sha256sum | cut -c1-7) && \
+    v=$(printf '%s' "$GIT_SHA" | cut -c1-7) && \
+    echo "export const VERSION = '${v:-$h}';" > js/version.js
 EXPOSE 80

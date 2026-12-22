@@ -9,16 +9,19 @@
 //     pra não fundir o motor), ladeadas por MAP e TPS.
 //   - MAP/TPS: os dois andam quase juntos (carga do motor) — barras
 //     verticais curtas e largas que enchem de baixo pra cima.
-//   - Ponto/Flex/Baro/Ventoinha: mesma tipografia das cúpulas (valor,
+//   - Ponto/Flex/Baro/IAC/Trim: mesma tipografia das cúpulas (valor,
 //     unidade, rótulo), sem o arco — consulta ocasional, não algo pra reagir
-//     em cima. Flex e ventoinha só aparecem se estiverem habilitados na tune.
+//     em cima. Flex só aparece se estiver habilitado na tune. A ventoinha é
+//     uma luz na barra inferior (app.js).
 //
 // Celular em pé: conta-giros em cima na largura toda, as duas faixas
 // embaixo. Deitado: conta-giros à esquerda, faixas à direita.
 //
 // RPM/água/ar/velocidade vêm do ELM327 quando ele está ligado; sem ele, da
-// Speeduino. O resto só existe na Speeduino — duas fontes independentes,
-// atualizadas por updateData()/updateSpeeduinoData() separados.
+// Speeduino. MAP/TPS/ponto/baro/flex/lambda: da Speeduino; sem ela, do OBD2
+// se o carro tiver o PID. Ventoinha e IAC só existem na Speeduino (o OBD2
+// padrão não tem). Duas fontes independentes, atualizadas por
+// updateData() (OBD2) e updateSpeeduinoData() separados.
 
 const COLOR_BG = '#16213E';
 const COLOR_GAUGE_BG = '#1E2A4A';
@@ -118,8 +121,20 @@ export class DashboardView {
     this.speeduinoTps = null;
     this.speeduinoLambda = null;
     this.speeduinoLambdaTarget = null;
-    this.speeduinoFanOn = null;
-    this.speeduinoFanDuty = null;
+    // Do OBD2 (carro com a injeção original): o que existe nos PIDs padrão.
+    this.obdMap = null;
+    this.obdTps = null;
+    this.obdAdvance = null;
+    this.obdBaro = null;
+    this.obdFlexPct = null;
+    this.obdLambda = null;
+    this.obdLambdaTarget = null;
+    this.obdO2V = null; // sonda comum (V), quando não há wideband
+    this.obdStft = null;
+    this.obdLtft = null;
+    // Speeduino mandando dado (leituras só dela — ponto, flex, ventoinha —
+    // só aparecem com ela; sem nada conectado, nem o OBD2 tendo, somem).
+    this.speeduinoInUse = false;
     // A Speeduino também manda RPM/água/ar/velocidade. Com OBD2 ligado vale
     // o OBD2 (como no Android); sem ele (carro só com Speeduino, Omega 2.2)
     // os gauges mostram o da Speeduino em vez de ficar em "—".
@@ -171,12 +186,23 @@ export class DashboardView {
     this._draw();
   }
 
-  updateData(data) {
-    this.rpm = data.rpm ?? null;
-    this.coolantTemp = data.coolantTemp ?? null;
-    this.intakeAirTemp = data.intakeAirTemp ?? null;
-    this.speed = data.speed ?? null;
-    this.batteryVoltage = data.batteryVoltage ?? null;
+  /** Dados do OBD2 (ObdPoller.snapshot(): mesmos nomes da Speeduino). */
+  updateData(d) {
+    this.rpm = d.rpm ?? null;
+    this.coolantTemp = d.coolantC ?? null;
+    this.intakeAirTemp = d.iatC ?? null;
+    this.speed = d.vssKmh ?? null;
+    this.batteryVoltage = d.batteryV ?? null;
+    this.obdMap = d.mapKpa ?? null;
+    this.obdTps = d.tpsPct ?? null;
+    this.obdAdvance = d.advanceDeg ?? null;
+    this.obdBaro = d.baroKpa ?? null;
+    this.obdFlexPct = d.ethanolPct ?? null;
+    this.obdLambda = d.lambda ?? null;
+    this.obdLambdaTarget = d.lambdaTarget ?? null;
+    this.obdO2V = d.o2Kind === 'narrow' ? (d.o2V ?? null) : null;
+    this.obdStft = d.stftPct ?? null;
+    this.obdLtft = d.ltftPct ?? null;
     this._draw();
   }
 
@@ -192,8 +218,6 @@ export class DashboardView {
     this.speeduinoTps = data.tpsPct ?? null;
     this.speeduinoLambda = data.lambda ?? null;
     this.speeduinoLambdaTarget = data.lambdaTarget ?? null;
-    this.speeduinoFanOn = data.fanOn ?? null;
-    this.speeduinoFanDuty = data.fanDutyPct ?? null;
     this.speeduinoRpm = data.rpm ?? null;
     this.speeduinoCoolant = data.coolantC ?? null;
     this.speeduinoIat = data.iatC ?? null;
@@ -201,6 +225,7 @@ export class DashboardView {
     this.speeduinoIdle = data.idleLoad ?? null;
     this._averageConsumption(data.fuelLph ?? null, data.vssKmh ?? null, data.timestamp ?? Date.now());
     this.speeduinoStale = false;
+    this.speeduinoInUse = true;
     this._draw();
   }
 
@@ -244,7 +269,15 @@ export class DashboardView {
 
   clearData() {
     this.rpm = this.coolantTemp = this.intakeAirTemp = this.speed = this.batteryVoltage = null;
+    this.obdMap = this.obdTps = this.obdAdvance = this.obdBaro = this.obdFlexPct = null;
+    this.obdLambda = this.obdLambdaTarget = this.obdO2V = this.obdStft = this.obdLtft = null;
     this._draw();
+  }
+
+  /** Valor da Speeduino, senão do OBD2, com a cor certa (cinza só se veio
+   * da Speeduino e ela caiu). */
+  _either(sdVal, obdVal, color) {
+    return sdVal != null ? { v: sdVal, color: this._sd(color) } : { v: obdVal, color };
   }
 
   /** Chamado quando a Speeduino desconecta — os gauges dela voltam a
@@ -253,11 +286,11 @@ export class DashboardView {
     this.speeduinoAdvance = this.speeduinoMap = this.speeduinoBaro = null;
     this.speeduinoFlexPct = this.speeduinoTps = null;
     this.speeduinoLambda = this.speeduinoLambdaTarget = null;
-    this.speeduinoFanOn = this.speeduinoFanDuty = null;
     this.speeduinoRpm = this.speeduinoCoolant = this.speeduinoIat = this.speeduinoSpeed = null;
     this.speeduinoIdle = this.fuelLphRaw = this.fuelLphAvg = this.speedAvg = null;
     this._avgT = 0;
     this.speeduinoStale = false;
+    this.speeduinoInUse = false;
     this.flexEnabled = this.fanMode = this.vssEnabled = this.iacMode = null;
     this._draw();
   }
@@ -301,9 +334,10 @@ export class DashboardView {
     // e TPS, em cima das cúpulas; o resto na faixa de baixo — até 4 por
     // linha, mais que isso duas linhas.
     const { top, bottom } = this._readoutItems();
+    // Sem nenhuma leitura (carro só com OBD2 sem esses PIDs), sem faixa.
     const rows = bottom.length > 4
       ? [bottom.slice(0, Math.ceil(bottom.length / 2)), bottom.slice(Math.ceil(bottom.length / 2))]
-      : [bottom];
+      : bottom.length ? [bottom] : [];
     const barW = Math.max(44, Math.min(side.w * 0.15, 76));
     const midW = side.w - 2 * barW - 2 * pad;
     const domeCellW = midW / 2;
@@ -313,9 +347,10 @@ export class DashboardView {
     // harmônico: o menor que cabe na largura das células e na altura.
     // Alturas em múltiplos do valor v: leitura ≈ 2,07v, rótulo da cúpula
     // ≈ 0,76v, vão entre linhas 0,35v.
-    const coef = 0.76 + (top.length ? 2.42 : 0) + rows.length * 2.07 + (rows.length - 1) * 0.35;
+    const coef = 0.76 + (top.length ? 2.42 : 0) + rows.length * 2.07 + Math.max(0, rows.length - 1) * 0.35;
     rDome = Math.min(rDome, side.h * 0.3);
-    const cellLimits = [rDome * 0.62, (side.w / rows[0].length) * 0.36];
+    const cellLimits = [rDome * 0.62];
+    if (rows.length) cellLimits.push((side.w / rows[0].length) * 0.36);
     if (top.length) cellLimits.push((midW / top.length) * 0.36);
     const valuePx = Math.max(14, Math.min(...cellLimits, (side.h * 0.92 - rDome * 1.08) / coef));
     const labelPx = Math.max(11, valuePx * 0.4);
@@ -330,7 +365,7 @@ export class DashboardView {
     const topH = top.length ? readH + rowGap : 0;
     // Sem o par de cima, as barras ganham um pouco mais que as cúpulas.
     const midH = top.length ? topH + domeH : Math.min(side.h * 0.62, domeH * 1.6 + labelPx * 1.5);
-    const readTotal = rows.length * readH + (rows.length - 1) * rowGap;
+    const readTotal = rows.length ? rows.length * readH + (rows.length - 1) * rowGap : 0;
     const gap = Math.max(0, (side.h - midH - readTotal) / 3);
     const tempsBox = { x: side.x, y: side.y + gap, w: side.w, h: midH };
     const readY = tempsBox.y + midH + gap;
@@ -345,12 +380,13 @@ export class DashboardView {
     // ---- Faixa do meio: MAP | ÁGUA | AR | TPS ----
     const tb = tempsBox;
     const barH = tb.h;
+    const map = this._either(this.speeduinoMap, this.obdMap, COLOR_BLUE);
     this._verticalBar(tb.x, tb.y, barW, barH, 'MAP',
-      fmt(this.speeduinoMap), 'kPa',
-      this.speeduinoMap != null ? this.speeduinoMap / 105 : 0, this._sd(COLOR_BLUE), fonts);
+      fmt(map.v), 'kPa', map.v != null ? map.v / 105 : 0, map.color, fonts);
+    const tpsV = this.speeduinoTps ?? this.obdTps;
+    const tps = this._either(this.speeduinoTps, this.obdTps, tpsColor(tpsV));
     this._verticalBar(tb.x + tb.w - barW, tb.y, barW, barH, 'TPS',
-      fmt(this.speeduinoTps), '%',
-      this.speeduinoTps != null ? this.speeduinoTps / 100 : 0, this._sd(tpsColor(this.speeduinoTps)), fonts);
+      fmt(tps.v), '%', tps.v != null ? tps.v / 100 : 0, tps.color, fonts);
 
     // Par de consumo no vão entre as barras, em cima das cúpulas.
     const midX = tb.x + barW + pad;
@@ -394,33 +430,37 @@ export class DashboardView {
   }
 
   /** top: par de consumo (só com VSS configurado — sem velocidade não há
-   * km/l). bottom: o resto; Flex e ventoinha só se habilitados na tune
-   * (desconhecido = mostra, que é o comportamento de antes). */
+   * km/l). bottom: o resto. Com a Speeduino: Flex só se habilitado na tune
+   * (desconhecido = mostra). Sem ela, só o que o OBD2 do carro tem: ponto,
+   * baro, flex (PID 52) e os trims — IAC não existe no OBD2 padrão. A
+   * ventoinha virou uma luz na barra inferior (app.js), não ocupa leitura. */
   _readoutItems() {
     const top = this.vssEnabled === true ? [this._consumptionItem(), this._tripItem()] : [];
     const items = [];
-    items.push({ label: 'PONTO', value: fmt(this.speeduinoAdvance), unit: '°', color: this._sd(COLOR_GREEN) });
-    if (this.flexEnabled !== false) {
-      items.push({ label: 'FLEX', value: this.speeduinoFlexPct != null ? String(this.speeduinoFlexPct) : '—', unit: '% etanol', color: this._sd(COLOR_GREEN) });
+    const sdOn = this.speeduinoInUse;
+    if (sdOn || this.obdAdvance != null) {
+      const a = this._either(this.speeduinoAdvance, this.obdAdvance, COLOR_GREEN);
+      items.push({ label: 'PONTO', value: fmt(a.v), unit: '°', color: a.color });
     }
-    items.push({ label: 'BARO', value: fmt(this.speeduinoBaro), unit: 'kPa', color: this._sd(COLOR_GREEN) });
+    if ((sdOn && this.flexEnabled !== false) || this.obdFlexPct != null) {
+      const f = this._either(this.speeduinoFlexPct, this.obdFlexPct, COLOR_GREEN);
+      items.push({ label: 'FLEX', value: fmt(f.v), unit: '% etanol', color: f.color });
+    }
+    if (sdOn || this.obdBaro != null) {
+      const b = this._either(this.speeduinoBaro, this.obdBaro, COLOR_GREEN);
+      items.push({ label: 'BARO', value: fmt(b.v), unit: 'kPa', color: b.color });
+    }
+    // Trims de combustível do OBD2: quanto a injeção original está corrigindo
+    // (curto prazo, e o longo prazo embaixo). Positivo = enriquecendo.
+    if (this.obdStft != null || this.obdLtft != null) {
+      const sign = (x) => (x == null ? '—' : `${x > 0 ? '+' : ''}${x.toFixed(0)}`);
+      items.push({ label: 'TRIM', value: sign(this.obdStft), unit: `% · longo ${sign(this.obdLtft)}%`, color: COLOR_GREEN });
+    }
     // IAC só com controle de lenta por válvula (passo ou PWM).
     if (this.iacMode) {
       items.push({
         label: 'IAC', value: fmt(this.speeduinoIdle),
         unit: this.iacMode === 'stepper' ? 'passos' : '%', color: this._sd(COLOR_GREEN),
-      });
-    }
-    if (this.fanMode !== 0) {
-      const on = this.speeduinoFanOn === 1;
-      const pwm = this.fanMode === 2;
-      let unit = '—';
-      if (this.speeduinoFanOn != null) {
-        unit = pwm && on ? `${this.speeduinoFanDuty.toFixed(0)}%` : (on ? 'ligada' : 'desligada');
-      }
-      items.push({
-        label: 'VENTOINHA', fan: true, on, unit,
-        color: this._sd(on ? COLOR_CYAN : COLOR_ARC_BG),
       });
     }
     return { top, bottom: items };
@@ -543,10 +583,22 @@ export class DashboardView {
 
     // Lambda no vão de baixo, entre o "0" e o "7": valor grande colorido
     // pela distância do alvo, e o alvo da tune embaixo.
-    const lam = this.speeduinoLambda;
-    const target = this.speeduinoLambdaTarget;
-    ctx.fillStyle = this._sd(lambdaColor(lam, target));
+    // Sem Speeduino, a sonda do OBD2: wideband em lambda; sonda comum em
+    // volts (não dá lambda, só rico/pobre).
+    const lamSd = this.speeduinoLambda;
+    const lam = lamSd ?? this.obdLambda;
+    const target = this.speeduinoLambdaTarget ?? this.obdLambdaTarget;
+    const lamCol = lambdaColor(lam, target);
     ctx.font = `bold ${Math.round(r * 0.21)}px sans-serif`;
+    if (lam == null && this.obdO2V != null) {
+      ctx.fillStyle = COLOR_TEXT;
+      ctx.fillText(`${this.obdO2V.toFixed(2)} V`, cx, cy + r * 0.69);
+      ctx.fillStyle = COLOR_LABEL;
+      ctx.font = `${Math.round(r * 0.095)}px sans-serif`;
+      ctx.fillText(this.obdO2V > 0.45 ? 'sonda · rico' : 'sonda · pobre', cx, cy + r * 0.86);
+      return;
+    }
+    ctx.fillStyle = lamSd != null ? this._sd(lamCol) : lamCol;
     ctx.fillText(lam != null ? lam.toFixed(2) : '—', cx, cy + r * 0.69);
     ctx.fillStyle = COLOR_LABEL;
     ctx.font = `${Math.round(r * 0.095)}px sans-serif`;
@@ -593,7 +645,7 @@ export class DashboardView {
   }
 
   /** Leitura sem arco, mesma tipografia da cúpula: valor, unidade embaixo,
-   * rótulo por último. Ventoinha troca o valor por um ícone. */
+   * rótulo por último. */
   _readout(cx, y, h, item, fonts, cellW = 0) {
     const ctx = this.ctx;
     if (item.key) this._hits.push({ key: item.key, x0: cx - cellW / 2, x1: cx + cellW / 2, y0: y, y1: y + h });
@@ -603,38 +655,15 @@ export class DashboardView {
     const valueBase = top + valuePx * 0.85;
 
     ctx.textAlign = 'center';
-    if (item.fan) {
-      this._fanIcon(cx, valueBase - valuePx * 0.36, valuePx * 0.5, item.color, item.on);
-    } else {
-      ctx.fillStyle = item.color;
-      ctx.font = `bold ${Math.round(valuePx)}px sans-serif`;
-      ctx.fillText(item.value, cx, valueBase);
-    }
-    ctx.fillStyle = item.fan && item.on ? item.color : COLOR_UNIT;
+    ctx.fillStyle = item.color;
+    ctx.font = `bold ${Math.round(valuePx)}px sans-serif`;
+    ctx.fillText(item.value, cx, valueBase);
+    ctx.fillStyle = COLOR_UNIT;
     ctx.font = `${Math.round(unitPx)}px sans-serif`;
     ctx.fillText(item.unit, cx, valueBase + unitPx * 1.3);
     ctx.fillStyle = COLOR_LABEL;
     ctx.font = `${Math.round(labelPx)}px sans-serif`;
     ctx.fillText(item.label, cx, valueBase + unitPx * 1.3 + labelPx * 1.5);
-  }
-
-  /** Hélice de 3 pás. */
-  _fanIcon(cx, cy, r, color, on) {
-    const ctx = this.ctx;
-    ctx.save();
-    ctx.translate(cx, cy);
-    ctx.fillStyle = color;
-    for (let i = 0; i < 3; i++) {
-      ctx.rotate((Math.PI * 2) / 3);
-      ctx.beginPath();
-      ctx.ellipse(0, -r * 0.5, r * 0.26, r * 0.5, 0.5, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    ctx.beginPath();
-    ctx.arc(0, 0, r * 0.16, 0, Math.PI * 2);
-    ctx.fillStyle = on ? COLOR_BG : COLOR_GAUGE_BG;
-    ctx.fill();
-    ctx.restore();
   }
 
   /** Barra vertical que enche de baixo pra cima (nível). Rótulo em cima,

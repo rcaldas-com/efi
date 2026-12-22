@@ -18,13 +18,14 @@ import { AlertManager } from './alerts.js';
 import { MslLogger, listDeviceLogs, downloadDeviceLog, deleteDeviceLog, deviceLogSize } from './mslLogger.js';
 import { FuelTrip, calibratedFactor, CC_MIN_PER_LB_H } from './fuelTrip.js';
 import { Odometer } from './odometer.js';
+import { ObdPoller } from './obdPoller.js';
 import { api, loginUrl } from './carApi.js';
 import { serialAvailable, bluetoothAvailable } from './usbSerial.js';
 import { DeviceLink } from './deviceLink.js';
 import { BackgroundKeeper } from './background.js';
+import { VERSION } from './version.js';
 
 const POLL_INTERVAL_MS = 50; // igual ao Android — os PIDs/timeouts do ELM327 já controlam o ritmo real
-const ALERT_CHECK_INTERVAL_MS = 3000; // cadência lenta de voltagem/água na tela de lambda
 
 const els = {
   btnSettings: document.getElementById('btn-settings'),
@@ -34,8 +35,9 @@ const els = {
   btnPauseLog: document.getElementById('btn-pause-log'),
   btnBarRec: document.getElementById('btn-bar-rec'),
   barRecTime: document.getElementById('bar-rec-time'),
-  chipEcu: document.getElementById('chip-ecu'),
-  chipObd: document.getElementById('chip-obd'),
+  chipLink: document.getElementById('chip-link'),
+  barFan: document.getElementById('bar-fan'),
+  obdInfo: document.getElementById('obd-info'),
   btnToggleScreen: document.getElementById('btn-toggle-screen'),
 
   btnConnect: document.getElementById('btn-connect'),
@@ -108,12 +110,14 @@ const chart = new LambdaChartView(els.chartCanvas);
 const dashboard = new DashboardView(els.dashboardCanvas);
 const alertManager = new AlertManager();
 const mslLogger = new MslLogger();
+const obdPoller = new ObdPoller(elm327);
+
+document.getElementById('app-version').textContent = VERSION === 'dev' ? 'dev' : `v ${VERSION}`;
 
 // Volta na tela em que estava (o Android recarrega a aba em segundo plano).
 let screen = localStorage.getItem('efi.screen') === 'dashboard' ? 'dashboard' : 'lambda';
 let polling = false;
 let pollTimer = null;
-let lastAlertCheckTime = 0;
 
 let speeduinoPolling = false;
 let speeduinoPollTimer = null;
@@ -177,15 +181,14 @@ function updateConnectButtons() {
   els.btnDisconnectSpeeduino.hidden = !sdOn;
   els.btHint.hidden = !bt || (elmOn && sdOn);
 
-  // Bolinhas: verde conectado, amarela reconectando, cinza desligado — no
-  // menu e na barra (ECU sempre; OBD só se estiver em uso).
+  // Bolinhas: verde conectado, amarela reconectando, cinza desligado. No
+  // menu uma por aparelho; na barra uma só pras conexões em uso (amarela se
+  // alguma está reconectando, verde se todas vivas, cinza sem nenhuma).
   const linkState = (link) => (link.up ? 'on' : link.wanted ? 'busy' : 'off');
   els.statusSpeeduino.dataset.state = linkState(speeduinoLink);
   els.status.dataset.state = linkState(elmLink);
-  els.chipEcu.dataset.state = linkState(speeduinoLink);
-  els.chipEcu.hidden = false;
-  els.chipObd.dataset.state = linkState(elmLink);
-  els.chipObd.hidden = !elmOn;
+  const inUse = [speeduinoLink, elmLink].map(linkState).filter((st) => st !== 'off');
+  els.chipLink.dataset.state = inUse.includes('busy') ? 'busy' : inUse.length ? 'on' : 'off';
 }
 
 const elmLink = new DeviceLink({
@@ -195,12 +198,17 @@ const elmLink = new DeviceLink({
   onStatus: setStatus,
   onUp: () => {
     setStatus(elm327.session.bluetooth ? 'Conectado (Bluetooth)' : 'Conectado');
+    obdPoller.reset();
+    mslLogger.setObdKeys(obdPoller.keys());
+    renderObdInfo();
     updateConnectButtons();
     startPolling();
     updateWakeLock();
   },
   onDown: () => {
     stopPolling();
+    mslLogger.setObdKeys(null);
+    renderObdInfo();
     updateConnectButtons();
     updateWakeLock();
   },
@@ -241,7 +249,6 @@ async function disconnect() {
 function startPolling() {
   if (polling) return;
   polling = true;
-  lastAlertCheckTime = 0; // lê voltagem/temperatura já no primeiro ciclo
   pollLoop();
 }
 
@@ -265,62 +272,45 @@ async function pollLoop() {
 }
 
 async function pollOnce() {
-  // Gravando, o ELM327 fica dedicado a lambda banco 1/2 o tempo todo, não
-  // importa a tela — é a única fonte que existe (as sondas estão na
-  // injeção original, não na Speeduino) e o log precisa disso ao vivo.
-  const recording = mslLogger.isRecording();
+  // Um modo só, qualquer tela, gravando ou não: sondas em toda volta e os
+  // outros PIDs revezando (obdPoller.js). Painel, gráfico e log leem o mesmo.
+  await obdPoller.cycle();
+  const d = obdPoller.snapshot();
+  mslLogger.updateObd(d);
 
-  if (screen === 'lambda' || recording) {
-    const data = await elm327.readLambdaData();
-    mslLogger.updateObd2Lambda(data.o2s1Lambda, data.o2s5Lambda);
-
-    if (screen === 'lambda') {
-      chart.addData(data.o2s1Lambda, data.o2s5Lambda);
-    } else if (screen === 'dashboard') {
-      // Gravando com o dashboard na frente: nada de consultar o ELM327
-      // pros PIDs dele (CLT/IAT/velocidade), isso atrasaria o lambda que o
-      // log está contando pra ter ao vivo — usa o que a Speeduino já
-      // entrega de graça, em porta/thread própria, sem custo nenhum aqui.
-      updateDashboardFromSpeeduino();
-    }
-    await pollSlowAlerts();
-  } else if (screen === 'dashboard') {
-    const data = await elm327.readDashboardData();
-    // Dashboard já lê voltagem+temperatura toda vez (não faz PIDs de
-    // lambda), então os alertas usam esses mesmos dados.
-    if (data.batteryVoltage != null) setBatteryVoltage(data.batteryVoltage);
-    dashboard.updateData(data);
-    renderAlerts(alertManager.evaluate(data.batteryVoltage, data.coolantTemp));
+  if (screen === 'lambda') {
+    const narrow = d.o2Kind === 'narrow';
+    chart.setMode(narrow ? 'volts' : 'lambda');
+    if (narrow) chart.addData(d.o2V ?? null, d.o2V2 ?? null);
+    else chart.addData(d.lambda ?? null, d.lambda2 ?? null);
   }
-}
+  dashboard.updateData(d);
 
-/** Dashboard durante gravação, sem tocar no ELM327: usa o que a Speeduino
- * (porta própria, atualizando sempre) já tem. */
-function updateDashboardFromSpeeduino() {
   const sd = lastSpeeduinoData;
-  const data = { timestamp: Date.now() };
-  if (sd) {
-    data.rpm = sd.rpm;
-    data.coolantTemp = sd.coolantC;
-    data.intakeAirTemp = sd.iatC;
-    data.batteryVoltage = sd.batteryV;
+  const v = d.batteryV ?? sd?.batteryV ?? null;
+  if (v != null) setBatteryVoltage(v);
+  renderAlerts(alertManager.evaluate(v, d.coolantC ?? sd?.coolantC ?? null));
+
+  // Hodômetro pela velocidade do OBD2 só sem a da Speeduino (não soma duas
+  // vezes o mesmo trecho).
+  if (!speeduinoGivesSpeed()) {
+    odometer.add(d.vssKmh != null ? d.vssKmh * distFactor : null, d.timestamp);
   }
-  dashboard.updateData(data);
-  renderAlerts(alertManager.evaluate(data.batteryVoltage, data.coolantTemp));
 }
 
-/** Consultas leves de fundo (voltagem, água) na cadência lenta — rodam na
- * tela de lambda pra não roubar banda dela, mantendo os alertas vivos
- * durante um teste de pista mesmo sem trocar de tela. */
-async function pollSlowAlerts() {
-  const now = Date.now();
-  if (now - lastAlertCheckTime < ALERT_CHECK_INTERVAL_MS) return;
-  lastAlertCheckTime = now;
+/** A Speeduino está lendo e tem VSS na tune? Aí a velocidade é a dela. */
+function speeduinoGivesSpeed() {
+  const sd = lastSpeeduinoData;
+  return !!(sd && speeduino.isConnected() && sd.vssConfigured !== false && Date.now() - sd.timestamp < 2000);
+}
 
-  const v = await elm327.readBatteryVoltage();
-  const temp = await elm327.readCoolantTemp();
-  if (v != null) setBatteryVoltage(v);
-  renderAlerts(alertManager.evaluate(v, temp));
+/** Protocolo, sonda e PIDs do carro, no menu (diagnóstico pra carro novo). */
+function renderObdInfo() {
+  if (!elm327.isConnected()) { els.obdInfo.textContent = ''; return; }
+  const kind = { current: 'wideband (corrente)', ratio: 'wideband (tensão)', narrow: 'comum (0–1 V)' }[obdPoller.o2Kind] ?? 'nenhuma lida';
+  const pids = elm327.supportedList();
+  els.obdInfo.textContent = `Protocolo ${elm327.protocol ?? '?'} · sonda ${kind} · ` +
+    (pids ? `PIDs: ${pids}` : 'o carro não informou os PIDs');
 }
 
 // ---- Speeduino ----
@@ -356,6 +346,7 @@ const speeduinoLink = new DeviceLink({
   },
   onDown: () => {
     stopSpeeduinoPolling();
+    updateFanLight(null);
     dashboard.setSpeeduinoStale(true);
     updateConnectButtons();
     updateWakeLock();
@@ -379,6 +370,7 @@ async function connectSpeeduino(bluetooth = false) {
 async function disconnectSpeeduino() {
   await speeduinoLink.disconnect();
   lastSpeeduinoData = null;
+  updateFanLight(null);
   dashboard.clearSpeeduinoData();
   setSpeeduinoStatus('Speeduino desconectada');
   updateConnectButtons();
@@ -396,6 +388,19 @@ function stopSpeeduinoPolling() {
   if (speeduinoPollTimer) clearTimeout(speeduinoPollTimer);
 }
 
+/** Luz da ventoinha na barra: só com a Speeduino lendo e o controle de
+ * ventoinha ligado na tune (fanMode 1 liga/desliga, 2 PWM; 0 = sem
+ * controle). O OBD2 padrão não tem ventoinha. */
+function updateFanLight(data) {
+  const show = !!data && speeduino.fanMode != null && speeduino.fanMode !== 0;
+  els.barFan.hidden = !show;
+  if (!show) return;
+  const on = data.fanOn === 1;
+  els.barFan.classList.toggle('on', on);
+  const duty = speeduino.fanMode === 2 && on && data.fanDutyPct != null ? ` ${data.fanDutyPct.toFixed(0)}%` : '';
+  els.barFan.title = on ? `Ventoinha ligada${duty}` : 'Ventoinha desligada';
+}
+
 /** Independente do pollLoop do ELM327 — porta USB própria, sem disputa.
  * Roda sempre (não só na tela de dashboard), pra alimentar o MslLogger
  * continuamente mesmo com o gráfico de lambda em primeiro plano. */
@@ -410,6 +415,7 @@ async function speeduinoPollLoop() {
     const ok = data.rpm != null;
     speeduinoLink.reportRead(ok);
     if (ok) {
+      updateFanLight(data);
       mslLogger.updateSpeeduino(data);
       fuelTrip.add(data.fuelLph, data.vssKmh != null ? data.vssKmh * distFactor : null, data.timestamp);
       odometer.add(data.vssKmh != null ? data.vssKmh * distFactor : null, data.timestamp);
@@ -419,7 +425,7 @@ async function speeduinoPollLoop() {
       // Sem OBD2 o pollLoop do ELM327 nem roda: gráfico de lambda, tensão na
       // barra e alertas saem da Speeduino.
       if (!elm327.isConnected()) {
-        if (screen === 'lambda') chart.addData(data.lambda ?? null, null);
+        if (screen === 'lambda') { chart.setMode('lambda'); chart.addData(data.lambda ?? null, null); }
         if (data.batteryV != null) setBatteryVoltage(data.batteryV);
         renderAlerts(alertManager.evaluate(data.batteryV ?? null, data.coolantC ?? null));
       }
@@ -884,8 +890,7 @@ els.btnBarRec.addEventListener('click', () => {
   if (!mslLogger.isRecording()) startLog();
   else if (confirm('Parar o log?')) stopLog();
 });
-els.chipEcu.addEventListener('click', openSettings);
-els.chipObd.addEventListener('click', openSettings);
+els.chipLink.addEventListener('click', openSettings);
 
 els.btnConnect.addEventListener('click', () => connect(false));
 els.btnConnectBt.addEventListener('click', () => connect(true));

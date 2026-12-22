@@ -34,22 +34,21 @@
     <div id="toast" hidden></div>
   </div>
 
-  <!-- Barra inferior mínima — mesmo papel da barra do APK: fica no layout
-       normal (não sobrepõe o gráfico/dashboard), só o essencial pra dirigir
-       com o app aberto. O resto (conexões, alertas, log) fica em
-       Configurações. -->
   <!-- Barra inferior — a tela de dirigir: o que se usa com o celular preso
-       no painel, de longe. Ícones grandes; REC grava sem abrir o menu;
-       ECU/OBD mostram de relance se a conexão está viva. -->
+       no painel, de longe. Ícones grandes; REC grava sem abrir o menu; uma
+       bolinha só mostra de relance se as conexões em uso estão vivas. Tem de
+       caber num celular de 360px gravando (tempo + pausar + REC + tela). -->
   <div id="bottom-bar">
     <button id="btn-settings" class="bar-btn" title="Menu" aria-label="Menu"><svg viewBox="0 0 24 24" class="ic"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
-    <div id="bar-links">
-      <span id="chip-ecu" class="link-chip" data-state="off" hidden><i class="dot"></i>ECU</span>
-      <span id="chip-obd" class="link-chip" data-state="off" hidden><i class="dot"></i>OBD</span>
-    </div>
+    <span id="chip-link" class="link-chip" data-state="off" title="Conexões" aria-label="Conexões"><i class="dot"></i></span>
+    <span id="bar-fan" class="bar-fan" hidden title="Ventoinha" aria-label="Ventoinha"><svg viewBox="0 0 24 24" class="ic"><path class="fill" d="M12 11c-1-4 0-8 3-8s3 4-3 8zM13 12.5c3.5-2.5 7.5-3 8.5-.2s-2.6 4.6-8.5.2zM11 12.5c.3 4.3-1.7 7.8-4.6 7.2s-2.4-4.6 4.6-7.2z"/><circle cx="12" cy="12" r="1.6" class="fill"/></svg></span>
     <div class="bar-spacer"></div>
-    <span id="bar-voltage" class="bar-voltage"></span>
-    <span id="bar-rec-time" class="bar-rec-time" hidden></span>
+    <!-- Tensão e tempo de gravação empilhados: lado a lado não cabiam com
+         pausar + REC + tela num celular de 360px. -->
+    <div class="bar-stack">
+      <span id="bar-voltage" class="bar-voltage"></span>
+      <span id="bar-rec-time" class="bar-rec-time" hidden></span>
+    </div>
     <button id="btn-pause-log" class="bar-btn" hidden title="Pausar/continuar log" aria-label="Pausar log"><svg viewBox="0 0 24 24" class="ic"><rect x="6" y="5" width="4" height="14" rx="1" class="fill"/><rect x="14" y="5" width="4" height="14" rx="1" class="fill"/></svg></button>
     <button id="btn-bar-rec" class="bar-btn rec" title="Gravar log" aria-label="Gravar log"><svg viewBox="0 0 24 24" class="ic"><circle cx="12" cy="12" r="7" class="fill"/></svg></button>
     <button id="btn-toggle-screen" class="bar-btn" title="Alternar tela" aria-label="Alternar tela"></button>
@@ -57,7 +56,7 @@
 
   <div id="settings-panel" hidden>
     <header id="settings-header">
-      <h2>Menu</h2>
+      <h2>Menu <small id="app-version" class="app-version"></small></h2>
       <button id="btn-close-settings" class="icon-btn" aria-label="Fechar"><svg viewBox="0 0 24 24" class="ic"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
     </header>
     <div id="settings-content">
@@ -85,6 +84,7 @@
             <button id="btn-connect-bt" class="btn primary" hidden><svg viewBox="0 0 24 24" class="ic"><path d="M7 7l10 10-5 4V3l5 4L7 17"/></svg>Bluetooth</button>
           </div>
           <button id="btn-disconnect" class="btn danger-outline" hidden>Desconectar</button>
+          <p id="obd-info" class="hint"></p>
         </div>
         <p id="bt-hint" class="hint" hidden>Bluetooth: pareie o módulo (HC-05/HC-06) ou o ELM327 nas configurações
           do celular ou do computador antes de conectar. Na Speeduino v0.4 o módulo fica na mesma serial da USB:
