@@ -41,7 +41,7 @@
   <div id="bottom-bar">
     <button id="btn-settings" class="bar-btn" title="Menu" aria-label="Menu"><svg viewBox="0 0 24 24" class="ic"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
     <span id="chip-link" class="link-chip" data-state="off" title="Conexões" aria-label="Conexões"><i class="dot"></i></span>
-    <span id="bar-fan" class="bar-fan" hidden title="Ventoinha" aria-label="Ventoinha"><svg viewBox="0 0 24 24" class="ic"><path class="fill" d="M12 11c-1-4 0-8 3-8s3 4-3 8zM13 12.5c3.5-2.5 7.5-3 8.5-.2s-2.6 4.6-8.5.2zM11 12.5c.3 4.3-1.7 7.8-4.6 7.2s-2.4-4.6 4.6-7.2z"/><circle cx="12" cy="12" r="1.6" class="fill"/></svg></span>
+    <span id="bar-fan" class="bar-fan" hidden title="Ventoinha" aria-label="Ventoinha"><svg viewBox="0 0 24 24" class="ic fan-ic"><circle cx="12" cy="12" r="10.8" stroke-width="1.3"/><g class="fill fan-a"><ellipse cx="12" cy="7.3" rx="2.5" ry="4.4" transform="rotate(28 12 7.3)"/><ellipse cx="12" cy="7.3" rx="2.5" ry="4.4" transform="rotate(120 12 12) rotate(28 12 7.3)"/><ellipse cx="12" cy="7.3" rx="2.5" ry="4.4" transform="rotate(240 12 12) rotate(28 12 7.3)"/></g><g class="fill fan-b" transform="rotate(60 12 12)"><ellipse cx="12" cy="7.3" rx="2.5" ry="4.4" transform="rotate(28 12 7.3)"/><ellipse cx="12" cy="7.3" rx="2.5" ry="4.4" transform="rotate(120 12 12) rotate(28 12 7.3)"/><ellipse cx="12" cy="7.3" rx="2.5" ry="4.4" transform="rotate(240 12 12) rotate(28 12 7.3)"/></g><circle cx="12" cy="12" r="2" class="fill"/></svg></span>
     <div class="bar-spacer"></div>
     <!-- Tensão e tempo de gravação empilhados: lado a lado não cabiam com
          pausar + REC + tela num celular de 360px. -->
@@ -173,6 +173,19 @@
         <h3><svg viewBox="0 0 24 24" class="ic"><rect x="7" y="7" width="10" height="10" rx="1.5"/><path d="M10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4"/></svg>Firmware da Speeduino</h3>
         <a href="gravar.html" class="btn secondary">Gravar firmware e Bluetooth</a>
         <a href="firmware.html" id="firmware-dev-link" class="btn secondary">Compilar e inventário (dev)</a>
+      </section>
+
+      <section class="card">
+        <h3><svg viewBox="0 0 24 24" class="ic"><path d="M9 4h6M10 4v5l-5 9a2 2 0 0 0 1.7 3h10.6a2 2 0 0 0 1.7-3l-5-9V4"/></svg>Diagnóstico</h3>
+        <p class="hint">O que aconteceu com conexões e log, guardado no aparelho (sobrevive ao Android fechar o app). Copie e mande quando algo der errado.</p>
+        <details id="diag-box">
+          <summary>Ver registro</summary>
+          <pre id="diag-text" class="diag-text"></pre>
+        </details>
+        <div class="diag-actions">
+          <button id="btn-diag-copy" class="btn secondary">Copiar</button>
+          <button id="btn-diag-clear" class="btn secondary">Limpar</button>
+        </div>
       </section>
     </div>
   </div>

@@ -24,10 +24,15 @@ import { serialAvailable, bluetoothAvailable } from './usbSerial.js';
 import { DeviceLink } from './deviceLink.js';
 import { BackgroundKeeper } from './background.js';
 import { VERSION } from './version.js';
+import { diag, diagText, diagClear, onDiag, withTimeout } from './diag.js';
 
 const POLL_INTERVAL_MS = 50; // igual ao Android — os PIDs/timeouts do ELM327 já controlam o ritmo real
 
 const els = {
+  diagBox: document.getElementById('diag-box'),
+  diagText: document.getElementById('diag-text'),
+  btnDiagCopy: document.getElementById('btn-diag-copy'),
+  btnDiagClear: document.getElementById('btn-diag-clear'),
   btnSettings: document.getElementById('btn-settings'),
   btnCloseSettings: document.getElementById('btn-close-settings'),
   settingsPanel: document.getElementById('settings-panel'),
@@ -197,6 +202,7 @@ const elmLink = new DeviceLink({
   setup: (port, bluetooth) => elm327.connect(port, bluetooth),
   onStatus: setStatus,
   onUp: () => {
+    diag(`elm327: conectado${elm327.session.bluetooth ? ' (Bluetooth)' : ''}, protocolo ${elm327.protocol ?? '?'}`);
     setStatus(elm327.session.bluetooth ? 'Conectado (Bluetooth)' : 'Conectado');
     obdPoller.reset();
     mslLogger.setObdKeys(obdPoller.keys());
@@ -339,6 +345,7 @@ const speeduinoLink = new DeviceLink({
   },
   onStatus: setSpeeduinoStatus,
   onUp: () => {
+    diag(`speeduino: conectada${speeduino.session.bluetooth ? ' (Bluetooth)' : ''}`);
     setSpeeduinoStatus(speeduino.session.bluetooth ? 'Speeduino conectada (Bluetooth)' : 'Speeduino conectada');
     updateConnectButtons();
     startSpeeduinoPolling();
@@ -773,6 +780,11 @@ function saveLogState(extra = {}) {
 }
 
 mslLogger.onFlushed = (size) => { if (mslLogger.isRecording()) saveLogState({ size }); };
+mslLogger.onError = (msg) => {
+  const text = `⚠ Log: não está gravando no aparelho (${msg}) — tentando de novo`;
+  els.logStatus.textContent = text;
+  toast(text, 8000);
+};
 
 async function resumeLogAfterReload() {
   if (mslLogger.isRecording() || MslLogger.savesToChosenFile()) return;
@@ -781,8 +793,14 @@ async function resumeLogAfterReload() {
   let st = null;
   try { st = JSON.parse(raw); } catch {}
   const msgs = [];
+  diag(`log: retomando depois da recarga: ${st?.name ?? '?'}, ${st?.size ?? '?'} bytes gravados, ` +
+    `último flush há ${st?.at ? fmtElapsed(Date.now() - st.at) : '?'}`);
   if (st && typeof st === 'object' && st.name && st.start) {
-    const size = await deviceLogSize(st.name);
+    const size = await withTimeout(deviceLogSize(st.name), 5000, 'tamanho do arquivo').catch((e) => {
+      diag(`log: ${e.message}`);
+      return null;
+    });
+    diag(`log: arquivo no aparelho tem ${size ?? 'nada (sumiu)'} bytes`);
     if (size == null) {
       msgs.push(`⚠ o arquivo ${st.name} sumiu do aparelho`);
     } else {
@@ -792,7 +810,9 @@ async function resumeLogAfterReload() {
         saveLogState({ size });
         const gap = st.at ? ` (parado ${fmtElapsed(Date.now() - st.at)})` : '';
         msgs.unshift(`Log retomado no mesmo arquivo depois que o Android fechou o app${gap}`);
+        diag(`log: retomado no mesmo arquivo (${mslLogger.storageMode()})`);
       } catch (e) {
+        diag(`log: continuar falhou: ${e.message}`);
         msgs.push(`⚠ não deu pra continuar ${st.name}: ${e.message}`);
       }
     }
@@ -800,6 +820,7 @@ async function resumeLogAfterReload() {
   if (!mslLogger.isRecording()) {
     await startLog();
     if (mslLogger.isRecording()) msgs.unshift('Log retomado num arquivo novo (o anterior está na lista)');
+    else msgs.push('⚠ não deu pra começar um log novo — toque em Gravar');
   }
   if (mslLogger.isRecording()) {
     updateLogUI();
@@ -815,6 +836,7 @@ async function startLog() {
   try {
     await mslLogger.start();
     saveLogState({ size: 0 });
+    diag(`log: começou ${mslLogger.state().name} (${mslLogger.storageMode() ?? 'arquivo escolhido'})`);
     if (mslLogger.storageMode() === 'memory') {
       const msg = 'Sem acesso ao armazenamento do aparelho: o log fica só na memória e se perde se o app fechar antes de parar.';
       els.logStatus.textContent = msg;
@@ -827,12 +849,14 @@ async function startLog() {
     // AbortError = usuário cancelou o diálogo "Salvar como" — não é erro.
     if (e.name !== 'AbortError') {
       console.error(e);
+      diag(`log: falha ao iniciar: ${e.message || e}`);
       els.logStatus.textContent = 'Falha ao iniciar log: ' + (e.message || e);
     }
   }
 }
 
 async function stopLog() {
+  diag(`log: parado no botão (${mslLogger.rowCount} linhas nesta abertura)`);
   localStorage.removeItem(LOG_ACTIVE_KEY);
   await mslLogger.stop();
   updateLogUI();
@@ -971,8 +995,9 @@ function persistNow() {
   fuelTrip.save();
   odometer.save();
 }
-document.addEventListener('freeze', persistNow);
-window.addEventListener('pagehide', persistNow);
+document.addEventListener('freeze', () => { diag('página congelada pelo Chrome'); persistNow(); });
+document.addEventListener('resume', () => diag('página descongelada'));
+window.addEventListener('pagehide', (ev) => { diag(`página saindo${ev.persisted ? ' (cache)' : ''}`); persistNow(); });
 // Pede pro navegador não apagar o armazenamento do site (consumo somado,
 // calibração, logs) quando o aparelho fica sem espaço.
 navigator.storage?.persist?.().catch(() => {});
@@ -985,14 +1010,17 @@ let hiddenAt = null;
 let rowsAtHide = 0;
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden') {
+    diag(`app foi pra trás${mslLogger.isRecording() ? `, log com ${mslLogger.rowCount} linhas` : ''}`);
     persistNow();
     syncOdometer({ keepalive: true });
     hiddenAt = Date.now();
     rowsAtHide = mslLogger.rowCount;
   } else {
+    const away = hiddenAt ? Date.now() - hiddenAt : 0;
+    diag(`app voltou pra frente${hiddenAt ? ` depois de ${fmtElapsed(away)}` : ''}` +
+      (mslLogger.isRecording() ? `, log com ${mslLogger.rowCount} linhas` : ''));
     speeduinoLink.check();
     elmLink.check();
-    const away = hiddenAt ? Date.now() - hiddenAt : 0;
     if (away > 5000 && mslLogger.isRecording()) {
       const rows = mslLogger.rowCount - rowsAtHide;
       const pct = Math.min(100, Math.round((rows / (away / 100)) * 100));
@@ -1049,13 +1077,55 @@ window.addEventListener('popstate', () => {
   syncBack();
 });
 
+// Abertura da página: recarga depois que o Android descartou a aba é o caso
+// que interessa (wasDiscarded) — fica no registro com o que estava ativo.
+{
+  const nav = performance.getEntriesByType?.('navigation')?.[0]?.type ?? '?';
+  const ativos = [
+    localStorage.getItem('efi.device.speeduino') && 'Speeduino',
+    localStorage.getItem('efi.device.elm327') && 'OBD2',
+    localStorage.getItem(LOG_ACTIVE_KEY) && 'log',
+  ].filter(Boolean);
+  diag(`página aberta: ${VERSION}, ${nav}${document.wasDiscarded ? ', aba tinha sido descartada pelo Chrome' : ''}` +
+    (ativos.length ? `; lembrados: ${ativos.join(', ')}` : ''));
+}
+
 // Dispositivos lembrados: reabre sem seletor (recarga da aba, app reaberto).
 if (serialAvailable()) {
   updateConnectButtons();
   speeduinoLink.restore();
   elmLink.restore();
 }
-resumeLogAfterReload();
+resumeLogAfterReload().catch((e) => {
+  diag(`log: retomada quebrou: ${e.message || e}`);
+  const msg = `⚠ não deu pra retomar o log: ${e.message || e} — toque em Gravar`;
+  els.logStatus.textContent = msg;
+  toast(msg, 8000);
+});
+
+// ---- Diagnóstico ----
+function renderDiag() {
+  if (els.diagBox.open) {
+    els.diagText.textContent = diagText() || '(vazio)';
+    els.diagText.scrollTop = els.diagText.scrollHeight;
+  }
+}
+els.diagBox.addEventListener('toggle', renderDiag);
+onDiag(renderDiag);
+els.btnDiagCopy.addEventListener('click', async () => {
+  const text = `efi ${VERSION} · ${navigator.userAgent}\n${diagText()}`;
+  try {
+    await navigator.clipboard.writeText(text);
+    toast('Registro copiado');
+  } catch {
+    els.diagBox.open = true;
+    renderDiag();
+    toast('Não deu pra copiar: selecione o texto do registro');
+  }
+});
+els.btnDiagClear.addEventListener('click', () => {
+  if (confirm('Limpar o registro de diagnóstico?')) diagClear();
+});
 
 // ---- Firmware ----
 // O gravador online (gravar.html) vai pra produção; a tela de dev

@@ -25,6 +25,7 @@ const SHELL = [
   'js/carApi.js',
   'js/dashboard.js',
   'js/deviceLink.js',
+  'js/diag.js',
   'js/elm327.js',
   'js/fuelTrip.js',
   'js/lambdaChart.js',

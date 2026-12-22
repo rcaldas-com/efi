@@ -37,13 +37,14 @@ function fakeManager() {
   };
 }
 
-function makeLink(manager, events) {
+function makeLink(manager, events, extra = {}) {
   return new DeviceLink({
     storageKey: 'test.device',
     manager,
     setup: (port) => manager.open(port),
     maxFailures: 3,
     retryMs: 5,
+    ...extra,
     onStatus: (t) => events.push(`status ${t}`),
     onUp: () => events.push('up'),
     onDown: () => events.push('down'),
@@ -148,4 +149,34 @@ test('cabo solto (evento disconnect) dispara reconexão', async () => {
   await tick();
   assert.equal(link.up, true);
   await link.disconnect(); // encerra o laço de tentativas
+});
+
+test('abrir que trava (recarga do Android) desiste e tenta de novo', async () => {
+  store.set('test.device', JSON.stringify(device));
+  usb.devices = [{ ...device }];
+  const m = fakeManager();
+  const realOpen = m.open.bind(m);
+  let hang = 2;
+  m.open = (port) => (hang-- > 0 ? new Promise(() => {}) : realOpen(port)); // as 2 primeiras nunca respondem
+  const events = [];
+  const link = makeLink(m, events, { setupTimeoutMs: 15 });
+  await link.restore();
+  assert.equal(link.up, true, 'conectou na 3ª tentativa');
+  assert.equal(m.opens.length, 1);
+  assert.ok(events.some((e) => /falhou: abrir a porta: sem resposta/.test(e)), 'motivo aparece no status');
+  assert.ok(events.includes('status Reconectando… (tentativa 3)'));
+  await link.disconnect();
+});
+
+test('fechar que trava não prende a reconexão', async () => {
+  const m = fakeManager();
+  const link = makeLink(m, [], { closeTimeoutMs: 15 });
+  await link.connectNew();
+  usb.devices = [{ ...device }];
+  m.disconnect = () => new Promise(() => {}); // close pendurado
+  m.session.reading = false;
+  link.check();
+  await tick(80);
+  assert.equal(m.opens.length, 2, 'reabriu mesmo com o close sem resposta');
+  assert.equal(link.up, true);
 });

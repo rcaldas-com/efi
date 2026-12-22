@@ -81,6 +81,19 @@ O Chrome do Android tem WebSerial, mas só lista portas **Bluetooth**
   substituiu o `resume()` da pausa (dois métodos com o mesmo nome na
   classe: vale o último): despausar quebrava. O contador da tela não conta
   as pausas (`elapsedMs`); o Time do arquivo conta.
+  Na retomada o worker tenta abrir o arquivo 4× (a trava da página morta
+  pode demorar a soltar) e, caindo pra memória, **não apaga** o arquivo
+  (a reserva apagava "arquivo vazio" — na retomada era o log gravado).
+  Toda chamada ao worker tem limite de 6s e `onerror` (worker que não
+  carregava deixava a retomada pendurada: log parado, sem aviso); falha de
+  gravação volta pra fila, aparece na tela e, depois de 3, troca o worker.
+- **Diagnóstico** (`diag.js`, cartão no menu): registro no localStorage
+  (300 eventos, repetição conta ×n) de abertura da página (com
+  `document.wasDiscarded`), ida/volta do app, freeze/pagehide, reconexões
+  com o motivo da falha, abrir/retomar/gravar log. Sobrevive ao Android
+  fechar o app; "Copiar" leva versão + navegador. Foi criado depois de um
+  caso de 12/2026 (Maps na frente, Chrome recarregou: Speeduino não voltou,
+  log parado com arquivo de 0 b) que o código sozinho não explicou.
 - **Tela sempre ligada** (Wake Lock) enquanto houver conexão ou log: com a
   tela apagada o navegador suspende a aba e para poll e log. Só funciona com
   o app na frente.
@@ -118,7 +131,10 @@ O Chrome do Android tem WebSerial, mas só lista portas **Bluetooth**
   escolhido (localStorage) e reabre o mesmo sem seletor
   (`getDevices`/`getPorts`) ao recarregar a aba, ao voltar pro app com a
   leitura morta, após ~4s de leituras falhas ou quando o cabo volta. Só o
-  Desconectar manual esquece. Log ativo quando a aba morreu recomeça num
+  Desconectar manual esquece. Na reconexão, abrir+inicializar tem limite de
+  15s e fechar de 3s (antes um open pendurado prendia o "Reconectando…" pra
+  sempre); o status mostra o motivo da falha e, na USB, depois de 5
+  tentativas sugere tirar e pôr o cabo. Log ativo quando a aba morreu recomeça num
   arquivo novo ao reconectar (celular).
 - `elm327.js` / `speeduino.js` — porte de `Elm327Manager`/`SpeeduinoManager`,
   mesmos offsets, escalas e CRC32 da Speeduino.
@@ -167,7 +183,8 @@ O Chrome do Android tem WebSerial, mas só lista portas **Bluetooth**
 - Barra inferior = tela de dirigir: REC grava sem abrir o menu (parar pede
   confirmação); **uma bolinha só** pras conexões em uso (verde todas vivas,
   amarela alguma reconectando); luz da **ventoinha** (só Speeduino com
-  controle de ventoinha na tune — o OBD2 padrão não tem); tensão e tempo de
+  controle de ventoinha na tune — o OBD2 padrão não tem; hélice de frente,
+  ligada alterna duas posições das pás pra parecer girando); tensão e tempo de
   gravação empilhados. Tem de caber em 360px gravando. Menu em cartões com
   ícones; a versão (`js/version.js`) fica discreta no título do menu —
   `dev` em dev; na imagem, o `Dockerfile` grava o commit curto se o build

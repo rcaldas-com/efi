@@ -15,6 +15,8 @@
 // gravável), o arquivo vai direto pra pasta escolhida. No celular essa API
 // não existe: grava no armazenamento privado do site (DeviceSink, abaixo) e
 // baixa o arquivo ao parar.
+import { diag, withTimeout } from './diag.js';
+
 const TICK_MS = 100; // 10Hz, igual ao Android
 const SPEEDUINO_STALE_MS = 1000; // leitura mais velha que isso não vai pro log
 
@@ -166,6 +168,11 @@ export async function deleteDeviceLog(name) {
   await dir.removeEntry(name);
 }
 
+// Sem resposta do worker nesse tempo = desiste (worker que não carregou ou
+// morreu não manda nada: antes a retomada ficava esperando pra sempre, log
+// parado e sem aviso).
+const WORKER_TIMEOUT_MS = 6000;
+
 /** Arquivo do OPFS escrito pelo logWorker.js (createSyncAccessHandle). */
 class WorkerFile {
   static async open(dirName, name) {
@@ -189,13 +196,29 @@ class WorkerFile {
       if (data.ok) p?.resolve(data.size);
       else p?.reject(new Error(data.error));
     };
+    // Script que não carregou (rede/cache) ou erro solto no worker: sem isso
+    // as promessas pendentes nunca terminavam.
+    this.worker.onerror = (ev) => {
+      ev.preventDefault?.();
+      this._failAll(new Error(`worker do log: ${ev.message || 'não carregou'}`));
+    };
+  }
+
+  _failAll(err) {
+    const pending = [...this.waiting.values()];
+    this.waiting.clear();
+    for (const p of pending) p.reject(err);
   }
 
   _call(msg) {
     const id = ++this.seq;
-    return new Promise((resolve, reject) => {
+    const p = new Promise((resolve, reject) => {
       this.waiting.set(id, { resolve, reject });
       this.worker.postMessage({ id, ...msg });
+    });
+    return withTimeout(p, WORKER_TIMEOUT_MS, `log ${msg.op}`).catch((e) => {
+      this.waiting.delete(id);
+      throw e;
     });
   }
 
@@ -213,9 +236,12 @@ class WorkerFile {
  * showSaveFilePicker); sem os dois, só em memória (perde o log se a aba
  * morrer, mas ainda grava). */
 export class DeviceSink {
-  static async create(name) {
+  /** resume: continuar um arquivo que já existe (Android fechou o app). Aí
+   * tenta o worker algumas vezes (a trava do arquivo da página morta pode
+   * demorar a soltar) e, caindo pra memória, NÃO apaga o arquivo. */
+  static async create(name, { resume = false } = {}) {
     const sink = new DeviceSink(name);
-    await sink._init();
+    await sink._init(resume);
     return sink;
   }
 
@@ -233,11 +259,31 @@ export class DeviceSink {
     // no localStorage: se o Android matar o app, a reabertura confere).
     this.size = 0;
     this.onFlushed = null;
+    // Falha de gravação (texto curto) — o app mostra; antes só ia pro console
+    // e o arquivo ficava em 0 bytes sem ninguém saber.
+    this.onError = null;
+    this._failures = 0;
   }
 
-  async _init() {
+  async _openWorker(attempts) {
+    let last;
+    for (let i = 0; i < attempts; i++) {
+      if (i > 0) await new Promise((r) => setTimeout(r, 1500));
+      try {
+        const f = await WorkerFile.open(DEVICE_LOG_DIR, this.name);
+        diag(`log: arquivo ${this.name} aberto (${f.initialSize ?? '?'} bytes)${i ? `, tentativa ${i + 1}` : ''}`);
+        return f;
+      } catch (e) {
+        last = e;
+        diag(`log: abrir ${this.name} falhou (tentativa ${i + 1}): ${e.message}`);
+      }
+    }
+    throw last;
+  }
+
+  async _init(resume = false) {
     try {
-      this.file = await WorkerFile.open(DEVICE_LOG_DIR, this.name);
+      this.file = await this._openWorker(resume ? 4 : 1);
       this.size = this.file.initialSize ?? 0;
       this.mode = 'worker';
     } catch (e) {
@@ -253,8 +299,10 @@ export class DeviceSink {
         this.mode = 'writable';
       } catch (e2) {
         console.warn('[MSL] sem armazenamento do site, log só em memória:', e2);
-        // não deixa um arquivo vazio na lista
-        if (this.handle) await (await deviceLogDir(false))?.removeEntry(this.name).catch(() => {});
+        diag(`log: sem gravar no aparelho, só memória: ${e2.message}`);
+        // Não deixa um arquivo vazio na lista — mas na retomada o arquivo é o
+        // log já gravado: apagar perdia tudo (era o que esta linha fazia).
+        if (this.handle && !resume) await (await deviceLogDir(false))?.removeEntry(this.name).catch(() => {});
         this.handle = null;
         this.memory = [];
         this.mode = 'memory';
@@ -275,35 +323,74 @@ export class DeviceSink {
     this.chain = this.chain
       .then(async () => {
         if (this.pending.length === 0) return;
+        if (!this.file && this.mode === 'worker') await this._reopen();
         const data = this.pending.join('');
         this.pending = [];
-        if (this.file) {
-          this.size = await this.file.append(data);
-        } else if (this.handle) {
-          const size = (await this.handle.getFile()).size;
-          const w = await this.handle.createWritable({ keepExistingData: true });
-          await w.write({ type: 'write', position: size, data });
-          await w.close();
-          this.size = (await this.handle.getFile()).size;
-        } else {
-          return;
+        try {
+          if (this.file) {
+            this.size = await this.file.append(data);
+          } else if (this.handle) {
+            const size = (await this.handle.getFile()).size;
+            const w = await this.handle.createWritable({ keepExistingData: true });
+            await w.write({ type: 'write', position: size, data });
+            await w.close();
+            this.size = (await this.handle.getFile()).size;
+          } else {
+            this.pending.unshift(data); // worker caído, reabre na próxima
+            return;
+          }
+        } catch (e) {
+          // Devolve pra fila: tenta de novo no próximo flush em vez de perder.
+          this.pending.unshift(data);
+          throw e;
         }
+        if (this._failures) diag(`log: gravação voltou depois de ${this._failures} falha(s)`);
+        this._failures = 0;
         this.onFlushed?.(this.size);
       })
-      .catch((e) => console.warn('[MSL] erro ao gravar no aparelho:', e));
+      .catch((e) => {
+        console.warn('[MSL] erro ao gravar no aparelho:', e);
+        this._failures++;
+        if (this._failures === 1 || this._failures % 30 === 0) {
+          diag(`log: erro ao gravar (${this._failures}×): ${e.message}`);
+          this.onError?.(e.message);
+        }
+        // Worker que parou de responder: descarta e abre outro.
+        if (this.file && this._failures >= 3) {
+          this.file.worker.terminate();
+          this.file = null;
+        }
+      });
     return this.chain;
+  }
+
+  async _reopen() {
+    try {
+      this.file = await WorkerFile.open(DEVICE_LOG_DIR, this.name);
+      diag(`log: worker reaberto (${this.file.initialSize ?? '?'} bytes)`);
+    } catch (e) {
+      this.file = null;
+      throw e;
+    }
   }
 
   async close() {
     clearInterval(this.timer);
     await this._flush();
     if (this.file) {
-      await this.file.close();
+      await this.file.close().catch((e) => diag(`log: fechar falhou: ${e.message}`));
       this.file = null;
+    }
+    if (!this.memory && !this.handle) {
       const dir = await deviceLogDir(false);
       this.handle = await dir.getFileHandle(this.name);
     }
-    const blob = this.memory ? new Blob(this.memory) : await memoryCopy(await this.handle.getFile());
+    // O que não conseguiu ir pro arquivo (gravação falhando) vai junto no
+    // download, no fim.
+    const blob = this.memory
+      ? new Blob(this.memory)
+      : new Blob([await memoryCopy(await this.handle.getFile()), ...this.pending]);
+    if (this.pending.length) diag(`log: ${this.pending.join('').length} bytes não gravados foram só pro download`);
     downloadBlob(blob, this.name);
   }
 }
@@ -324,6 +411,8 @@ export class MslLogger {
     this._pauseStart = null;
     // Chamado a cada flush gravado no aparelho, com o tamanho do arquivo.
     this.onFlushed = null;
+    // Chamado quando a gravação no aparelho falha (mensagem curta).
+    this.onError = null;
 
     // Última leitura conhecida de cada fonte — atualizada pelos loops de
     // poll do ELM327 e da Speeduino, lida só pelo tick. Sem necessidade de
@@ -461,6 +550,7 @@ export class MslLogger {
     } else {
       this._deviceSink = await DeviceSink.create(filename);
       this._deviceSink.onFlushed = (size) => this.onFlushed?.(size);
+      this._deviceSink.onError = (msg) => this.onError?.(msg);
       this._deviceSink.write(header);
       this._deviceSink._flush(); // arquivo nunca fica vazio esperando o 1º segundo
     }
@@ -504,8 +594,9 @@ export class MslLogger {
       lambda2: !!state.lambda2, vss: !!state.vss, fuelTemp: !!state.fuelTemp,
       sd: state.sd !== false, obd: Array.isArray(state.obd) ? state.obd : null,
     });
-    this._deviceSink = await DeviceSink.create(state.name);
+    this._deviceSink = await DeviceSink.create(state.name, { resume: true });
     this._deviceSink.onFlushed = (size) => this.onFlushed?.(size);
+    this._deviceSink.onError = (msg) => this.onError?.(msg);
     this._name = state.name;
     this._startTime = state.start;
     this._pausedMs = Number.isFinite(state.pausedMs) ? state.pausedMs : 0;
