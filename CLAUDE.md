@@ -28,6 +28,8 @@ app é porte daquele.
   `firmware.html` não existe). Pipeline normal do Monitor: push no `main`
   → build → promover.
 - Testes: `node --test` (Node 22+, sem dependências).
+- **`/api/health`** (contrato em `dev/HEALTH.md`): `location` fixo nos dois
+  `nginx*.conf`, 200 `{"status":"ok"}` com `no-store`.
 - **Prévia de link (Open Graph):** metatags no `index.html` com URL
   absoluta de `efi.rcaldas.com`; a imagem `src/img/og.png` (1200×630) é o
   painel de verdade com dados de demonstração, gerada por `tools/og.mjs`
