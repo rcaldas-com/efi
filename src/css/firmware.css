@@ -148,8 +148,8 @@ fieldset label { display: flex; gap: 8px; align-items: flex-start; margin: 6px 0
 /* display:flex acima ganharia do [hidden] da UA stylesheet (mesma armadilha do style.css) */
 .grv-progresso[hidden] { display: none; }
 .barra { flex: 1; height: 10px; background: #0b1020; border-radius: 5px; overflow: hidden; }
-#grv-barra { height: 100%; width: 0; background: var(--azul); transition: width 0.1s; }
-#grv-log { max-height: 180px; margin-top: 8px; }
+#grv-barra, #tune-barra { height: 100%; width: 0; background: var(--azul); transition: width 0.1s; }
+#grv-log, #tune-log { max-height: 180px; margin-top: 8px; }
 .botoes-bt { display: flex; gap: 8px; flex-wrap: wrap; }
 #bt-info:empty { display: none; }
 #bt-form { margin: 8px 0; max-width: 640px; }
@@ -182,3 +182,11 @@ a.botao { display: inline-block; padding: 9px 18px; border-radius: 6px; backgrou
   .form-inv .larga { grid-column: auto; }
   header h1 { font-size: 16px; }
 }
+
+/* Ajustes da injeção (tune) */
+.ajuste { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--borda); }
+.ajuste > span { display: flex; flex-direction: column; gap: 3px; }
+.ajuste .dica { margin: 0; }
+.ajuste input { width: 90px; text-align: right; }
+.ajuste.mudou input { border-color: var(--amarelo); }
+#tune-estado { margin-top: 6px; }

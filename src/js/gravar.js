@@ -5,13 +5,20 @@
 // gravação é aqui no navegador (flasher.js). Gravou → vira manutenção do
 // carro lá. O .hex é sempre o da escolha salva no carro, conferido por
 // sha256 antes de ir pra placa.
+//
+// Ajustes da injeção (tune): a base aprovada pelo admin (fw.py tune enviar)
+// com os ajustes do dono dentro dos limites; a gravação é tuneWriter.js
+// (backup no servidor antes, RAM conferida antes do burn).
 import { gravarFirmware } from './flasher.js';
 import { api, loginUrl } from './carApi.js';
+import { SpeeduinoManager } from './speeduino.js';
+import { gravarTune, bytesParaB64 } from './tuneWriter.js';
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 let carroAtual = null; // resposta do GET cars/:id
+let tuneAtual = null; // resposta do GET cars/:id/tune (null = sem tune aprovada)
 let gravando = false;
 
 function aviso(texto, ok = false) {
@@ -74,6 +81,7 @@ async function abrirCarro(id) {
     return;
   }
   desenharCarro();
+  carregarTune(id);
 }
 
 function desenharCarro() {
@@ -150,6 +158,7 @@ async function gravar() {
   if (!confirm(`Gravar o firmware ${c.versao.id} na ECU do ${c.carro.nome}?`)) return;
   gravando = true;
   $('btn-gravar').disabled = true;
+  atualizarBotoesTune();
   caixas.forEach((x) => { x.disabled = true; });
   $('grv-log').textContent = '';
   try {
@@ -181,6 +190,165 @@ async function gravar() {
     gravando = false;
     caixas.forEach((x) => { x.disabled = false; });
     if (carroAtual?.variante) $('btn-gravar').disabled = !serialOk();
+    atualizarBotoesTune();
+  }
+}
+
+// ------------------------------------------------------------------- tune
+async function carregarTune(id) {
+  try {
+    tuneAtual = (await api(`cars/${id}/tune`)).tune;
+  } catch (e) {
+    tuneAtual = null;
+    // 404: carro sem ECU configurada. Sem status: o car app ainda sem a rota
+    // (deploy do efi antes do car) — o 404 do Next vem sem CORS e o fetch
+    // falha como rede; o GET do carro logo antes respondeu. Nos dois casos a
+    // seção some em vez de mostrar erro.
+    if (e.status === 404 || !e.status) {
+      $('sec-tune').hidden = true;
+      return;
+    }
+    $('sec-tune').hidden = false;
+    $('tune-info').innerHTML = `<p class="alerta">Não consegui carregar os ajustes: ${esc(e.message)}</p>`;
+    $('tune-ajustes').innerHTML = '';
+    atualizarBotoesTune();
+    return;
+  }
+  desenharTune();
+}
+
+const fmtNum = (v, a) => `${v}${a.unidade ? ` ${a.unidade}` : ''}`;
+
+function desenharTune() {
+  const t = tuneAtual;
+  $('sec-tune').hidden = false;
+  $('tune-estado').textContent = '';
+  if (!t) {
+    $('tune-info').innerHTML = '<p class="dica">Ainda não há tune aprovada para este carro.</p>';
+    $('tune-ajustes').innerHTML = '';
+    atualizarBotoesTune();
+    return;
+  }
+  const g = t.gravado;
+  $('tune-info').innerHTML = `<dl class="info-build">
+    <dt>Tune aprovada</dt><dd>${esc(t.msq.nome)}${t.msq.gravado ? ` <span class="dica">(${esc(t.msq.gravado)})</span>` : ''}</dd>
+    <dt>Firmware</dt><dd class="mono">${esc(t.assinatura)}${t.release ? ` · ${esc(t.release)}` : ''}</dd>
+    <dt>Na ECU</dt><dd>${g
+      ? (g.atual ? `gravada pelo site em ${esc(fmtData(g.em))}, com estes ajustes` : `última gravação pelo site em ${esc(fmtData(g.em))}, com outra base ou outros ajustes`)
+      : 'ainda não gravada pelo site'}</dd>
+  </dl>${t.compativel ? '' : `<p class="alerta">Não dá para gravar: ${esc(t.motivo || 'a tune não é do firmware do carro')}.</p>`}`;
+  $('tune-ajustes').innerHTML = t.ajustes.length ? t.ajustes.map((a) => {
+    const travado = a.min === a.max;
+    return `<label class="ajuste">
+      <span><b>${esc(a.nome)}</b>${travado ? ' <span class="tag">travado</span>' : ''}
+        <span class="dica">${a.ajuda ? `${esc(a.ajuda)} ` : ''}De ${esc(fmtNum(a.min, a))} a ${esc(fmtNum(a.max, a))}; na tune aprovada: ${esc(fmtNum(a.base, a))}.</span></span>
+      <input type="number" data-campo="${esc(a.campo)}" value="${esc(a.valor)}" min="${esc(a.min)}" max="${esc(a.max)}" step="${esc(a.passo)}" ${travado ? 'disabled' : ''}>
+    </label>`;
+  }).join('') : '<p class="dica">Esta tune não tem itens que você possa ajustar.</p>';
+  atualizarBotoesTune();
+}
+
+function valoresDaTela() {
+  const v = {};
+  document.querySelectorAll('#tune-ajustes input[data-campo]').forEach((i) => { v[i.dataset.campo] = Number(i.value); });
+  return v;
+}
+
+/** Campo com valor diferente do salvo no servidor. */
+function camposMudados() {
+  if (!tuneAtual) return [];
+  const v = valoresDaTela();
+  return Object.keys(v).filter((k) => v[k] !== tuneAtual.valores[k]);
+}
+
+function atualizarBotoesTune() {
+  const t = tuneAtual;
+  const mudou = camposMudados();
+  document.querySelectorAll('#tune-ajustes .ajuste').forEach((l) => {
+    l.classList.toggle('mudou', mudou.includes(l.querySelector('input').dataset.campo));
+  });
+  $('tune-salvar').disabled = gravando || !mudou.length;
+  $('tune-gravar').disabled = gravando || !t || !t.compativel || mudou.length > 0 || !serialOk();
+  if (mudou.length) $('tune-estado').textContent = 'Salve os ajustes antes de gravar.';
+  else if ($('tune-estado').textContent === 'Salve os ajustes antes de gravar.') $('tune-estado').textContent = '';
+}
+
+async function salvarTune() {
+  const id = carroAtual.carro._id;
+  $('tune-salvar').disabled = true;
+  try {
+    tuneAtual = (await api(`cars/${id}/tune`, { method: 'PUT', body: { valores: valoresDaTela() } })).tune;
+    desenharTune();
+    $('tune-estado').textContent = '✓ ajustes salvos no carro. Para valer na ECU, grave.';
+  } catch (e) {
+    atualizarBotoesTune();
+    $('tune-estado').textContent = `Não salvou: ${e.message}`;
+  }
+}
+
+function logTune(t) {
+  const el = $('tune-log');
+  el.hidden = false;
+  el.textContent += `${t}\n`;
+  el.scrollTop = el.scrollHeight;
+}
+
+async function gravarAjustes() {
+  const caixas = [...document.querySelectorAll('#tune-checklist input')];
+  if (!caixas.every((c) => c.checked)) {
+    logTune('Marque os três itens antes de gravar.');
+    return;
+  }
+  const id = carroAtual.carro._id;
+  if (!confirm(`Gravar os ajustes da injeção na ECU do ${carroAtual.carro.nome}?`)) return;
+  gravando = true;
+  atualizarBotoesTune();
+  $('btn-gravar').disabled = true;
+  caixas.forEach((x) => { x.disabled = true; });
+  $('tune-log').textContent = '';
+  let sd = null;
+  try {
+    // de novo do servidor: base e ajustes podem ter mudado em outra aba
+    const t = (await api(`cars/${id}/tune`)).tune;
+    if (!t) throw new Error('o carro não tem mais tune aprovada');
+    if (!t.compativel) throw new Error(t.motivo || 'a tune não é do firmware do carro');
+    tuneAtual = t;
+    sd = new SpeeduinoManager();
+    await sd.connect();
+    document.querySelector('.tune-progresso').hidden = false;
+    const r = await gravarTune(sd, t, {
+      log: logTune,
+      onProgresso: (fase, feito, total) => {
+        $('tune-barra').style.width = `${(100 * feito) / total}%`;
+        $('tune-fase').textContent = `${fase} ${feito}/${total}`;
+      },
+      salvarBackup: async (pags) => (await api(`cars/${id}/tune/backup`, {
+        method: 'POST',
+        body: { assinatura: t.assinatura, paginas: pags.map((p) => ({ n: p.n, dados: bytesParaB64(p.dados) })) },
+      })).backup,
+    });
+    if (r.alteradas.length || !t.gravado?.atual) {
+      try {
+        await api(`cars/${id}/tune/gravado`, {
+          method: 'POST',
+          body: { tuneId: t.id, valores: t.valores, backup: r.backup, paginas: r.alteradas },
+        });
+        logTune('✓ registrado no histórico de manutenções do carro');
+      } catch (e) {
+        logTune(`gravado, mas não consegui registrar no histórico: ${e.message}`);
+      }
+    }
+    aviso(r.alteradas.length ? 'Ajustes gravados na ECU e conferidos.' : 'A ECU já estava com estes ajustes.', true);
+    tuneAtual = (await api(`cars/${id}/tune`)).tune;
+  } catch (e) {
+    if (e.name === 'NotFoundError') logTune('nenhuma porta escolhida');
+    else logTune(`ERRO: ${e.message}`);
+  } finally {
+    if (sd) await sd.disconnect().catch(() => {});
+    gravando = false;
+    caixas.forEach((x) => { x.disabled = false; });
+    if (carroAtual?.variante) $('btn-gravar').disabled = !serialOk();
+    desenharTune();
   }
 }
 
@@ -192,7 +360,12 @@ document.addEventListener('click', (ev) => {
 document.addEventListener('change', (ev) => {
   if (ev.target.matches('#opcoes input[data-flag]')) mudarOpcao(ev.target);
 });
+document.addEventListener('input', (ev) => {
+  if (ev.target.matches('#tune-ajustes input[data-campo]')) atualizarBotoesTune();
+});
 $('btn-gravar').addEventListener('click', gravar);
+$('tune-salvar').addEventListener('click', salvarTune);
+$('tune-gravar').addEventListener('click', gravarAjustes);
 window.addEventListener('beforeunload', (ev) => {
   if (gravando) { ev.preventDefault(); ev.returnValue = ''; }
 });

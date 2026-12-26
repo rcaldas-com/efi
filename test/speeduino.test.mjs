@@ -67,3 +67,54 @@ test('bloco: nSquirts, batCorrection, ventoinha e consumo calculado', () => {
   assert.equal(d.fanOn, 1);
   assert.ok(Math.abs(d.fuelLph - 9) < 1e-9);
 });
+
+// Leitura/escrita de página da tune: pedaços de 128 e respostas conferidas.
+function managerFalso(responder) {
+  const m = new SpeeduinoManager();
+  m.connected = true;
+  m.isConnected = () => true;
+  m.enviados = [];
+  m._sendCommand = async (payload, opts) => { m.enviados.push({ payload: [...payload], opts }); return responder(payload); };
+  return m;
+}
+
+test('readPage em pedaços de 128 com o tamanho de resposta maior', async () => {
+  const m = managerFalso((p) => {
+    const off = p[3] | (p[4] << 8);
+    const n = p[5] | (p[6] << 8);
+    return Uint8Array.from([0, ...Array.from({ length: n }, (_, i) => (off + i) & 0xff)]);
+  });
+  const pag = await m.readPage(2, 288);
+  assert.equal(pag.length, 288);
+  assert.ok(pag.every((v, i) => v === (i & 0xff)));
+  assert.deepEqual(m.enviados.map((e) => e.payload.slice(0, 7)), [
+    [0x70, 0, 2, 0, 0, 128, 0], [0x70, 0, 2, 128, 0, 128, 0], [0x70, 0, 2, 0, 1, 32, 0],
+  ]);
+  assert.ok(m.enviados[0].opts.maxResponse >= 2 + 1 + 128 + 4);
+  const sem = managerFalso(() => null);
+  await assert.rejects(sem.readPage(1, 128), /sem resposta/);
+});
+
+test('writePage manda M em pedaços e falha se a ECU recusar; burn espera 0x04', async () => {
+  const m = managerFalso((p) => Uint8Array.of(p[0] === 0x62 ? 4 : 0));
+  await m.writePage(4, 100, new Uint8Array(200).fill(9));
+  assert.deepEqual(m.enviados.map((e) => e.payload.slice(0, 7)), [
+    [0x4d, 0, 4, 100, 0, 128, 0], [0x4d, 0, 4, 228, 0, 72, 0],
+  ]);
+  assert.equal(m.enviados[0].payload.length, 7 + 128);
+  await m.burnPage(4);
+  const ruim = managerFalso(() => Uint8Array.of(0x80));
+  await assert.rejects(ruim.writePage(1, 0, Uint8Array.of(1)), /recusou/);
+  await assert.rejects(ruim.burnPage(1), /não confirmou/);
+});
+
+test('bloco: burn pendente (status4 bit 4) separado da ventoinha (bit 3)', () => {
+  const m = new SpeeduinoManager();
+  const d = {};
+  m._parseBlock(block({ 110: 0x10 }), d);
+  assert.equal(d.burnPending, 1);
+  assert.equal(d.fanOn, 0);
+  m._parseBlock(block({ 110: 0x08 }), d);
+  assert.equal(d.burnPending, 0);
+  assert.equal(d.fanOn, 1);
+});

@@ -231,6 +231,23 @@ O Chrome do Android tem WebSerial, mas só lista portas **Bluetooth**
   Traz também a seção do Bluetooth do slot (`btPanel.js`). Testado de
   ponta a ponta em dev sem placa (a gravação STK500v2 na placa já foi
   testada pela tela de dev); no Android, gravar por WebUSB ainda não.
+- **Ajustes da injeção** (seção do `gravar.html`, 12/2026): a tune do carro
+  é a base aprovada pelo admin (`.msq` compilado por `obd2/firmware/tune.py`,
+  enviado por `fw.py tune enviar`) com os ajustes do dono — ventoinha liga,
+  histerese, corte de giro e corte suave — dentro dos limites do carro
+  (`GET/PUT cars/:id/tune`; o car app valida limite, passo e regras e já
+  devolve as páginas finais com máscara). Mudou um valor → salvar antes de
+  gravar (a gravação usa as páginas do servidor). `tuneWriter.js`: confere a
+  assinatura do firmware e rpm 0, lê todas as páginas e, se algo vai mudar,
+  manda backup (`POST tune/backup`, sem backup não escreve); escreve na RAM
+  só os trechos que mudam (`'M'`) e lê de volta — diferença para tudo antes
+  do burn (ignição desliga/liga e volta ao que era); espera o atraso de 1s
+  que o firmware põe depois de escrita, manda `'b'` das páginas alteradas,
+  espera o burn pendente (status4 bit 4) limpar e confere de novo. Gravou →
+  `POST tune/gravado` vira manutenção. `speeduino.js` ganhou
+  `readSignature`/`readPage`/`writePage`/`burnPage` (pedaços de 128 bytes).
+  Testado com ECU simulada (testes e Puppeteer); **ainda não numa ECU de
+  verdade**.
 - Seção **Bluetooth do slot** da tela de firmware (`btPanel.js` +
   `btConfig.js`, sem depender do backend): com a ECU na USB, detecta o
   HC-05/HC-06 da v0.4 e grava nome, PIN e 115200 através da própria
@@ -248,6 +265,7 @@ O Chrome do Android tem WebSerial, mas só lista portas **Bluetooth**
 ## Ainda não portado
 
 Tela de ponto (`KnockWatch` + `IgnitionChartView` do lambda_android, com REF
-e bipe), velocidade do GPS como coluna do log, e gravação na ECU (ver o
-plano no `CLAUDE.md` do obd2: RAM primeiro, sem burn, Δ nas 4 células;
-referência de implementação no Speedroid, `~/Speedroid`).
+e bipe), velocidade do GPS como coluna do log, e ajuste de célula de VE/ponto
+pelo app (ver o plano no `CLAUDE.md` do obd2: RAM primeiro, sem burn, Δ nas 4
+células; os comandos de página já existem no `speeduino.js`, usados pelos
+ajustes da injeção).

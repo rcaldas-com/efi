@@ -22,6 +22,13 @@ const OCH_BLOCK_SIZE = 130; // logger.h: LOG_ENTRY_SIZE
 const TS_CAN_ID = 0; // sem CAN, conexão serial direta — mesmo caso do Android
 
 const SERIAL_RC_OK = 0x00;
+const SERIAL_RC_BURN_OK = 0x04;
+// Pedaço de página por comando 'p'/'M': a resposta do 'p' tem de caber no
+// buffer de recepção daqui (ver PAGE_RESPONSE_MAX) e o 'M' no buffer serial
+// da Speeduino (257 bytes menos envelope, blockingFactor 251 no ini).
+export const PAGE_CHUNK = 128;
+const PAGE_RESPONSE_MAX = 2 + 1 + PAGE_CHUNK + 4;
+const PAGE_TIMEOUT_MS = 1500;
 const EXPECTED_SIGNATURE = 'speeduino 202501';
 
 // tamanho[2] + SERIAL_RC_OK(1) + bloco(130) + CRC[4], com folga.
@@ -128,6 +135,52 @@ export class SpeeduinoManager {
     if (response[0] !== SERIAL_RC_OK) return false;
     const sig = new TextDecoder('ascii').decode(response.slice(1, 1 + EXPECTED_SIGNATURE.length));
     return sig === EXPECTED_SIGNATURE;
+  }
+
+  /** Assinatura que a ECU informa ('Q'), sem comparar; null sem resposta. */
+  async readSignature() {
+    if (!this.isConnected()) return null;
+    const r = await this._sendCommand(new Uint8Array([0x51]));
+    if (!r || r.length < 2 || r[0] !== SERIAL_RC_OK) return null;
+    return new TextDecoder('ascii').decode(r.slice(1)).replace(/\0+$/, '').trim();
+  }
+
+  /** Página inteira da tune (comando 'p' em pedaços). Lança se não vier. */
+  async readPage(page, size) {
+    const out = new Uint8Array(size);
+    for (let off = 0; off < size; off += PAGE_CHUNK) {
+      const n = Math.min(PAGE_CHUNK, size - off);
+      const r = await this._sendCommand(new Uint8Array([
+        0x70, TS_CAN_ID, page, off & 0xff, off >> 8, n & 0xff, n >> 8,
+      ]), { maxResponse: PAGE_RESPONSE_MAX, timeoutMs: PAGE_TIMEOUT_MS });
+      if (!r || r[0] !== SERIAL_RC_OK || r.length < 1 + n) throw new Error(`página ${page}: sem resposta lendo o byte ${off}`);
+      out.set(r.subarray(1, 1 + n), off);
+    }
+    return out;
+  }
+
+  /** Escreve bytes na RAM da ECU (comando 'M' em pedaços) — ainda não grava
+   * na EEPROM (burnPage). Lança se a ECU recusar. */
+  async writePage(page, offset, bytes) {
+    for (let k = 0; k < bytes.length; k += PAGE_CHUNK) {
+      const chunk = bytes.subarray(k, Math.min(bytes.length, k + PAGE_CHUNK));
+      const off = offset + k;
+      const payload = new Uint8Array(7 + chunk.length);
+      payload.set([0x4d, TS_CAN_ID, page, off & 0xff, off >> 8, chunk.length & 0xff, chunk.length >> 8]);
+      payload.set(chunk, 7);
+      const r = await this._sendCommand(payload, { timeoutMs: PAGE_TIMEOUT_MS });
+      if (!r || r[0] !== SERIAL_RC_OK) {
+        throw new Error(`página ${page}: a ECU recusou a escrita no byte ${off}${r ? ` (código ${r[0]})` : ' (sem resposta)'}`);
+      }
+    }
+  }
+
+  /** Grava a página da RAM na EEPROM ('b'). A ECU responde na hora; se
+   * houve escrita há menos de 1s ela só marca "burn pendente" e grava logo
+   * depois (burnPending nos dados ao vivo). */
+  async burnPage(page) {
+    const r = await this._sendCommand(new Uint8Array([0x62, TS_CAN_ID, page]), { timeoutMs: PAGE_TIMEOUT_MS });
+    if (!r || r[0] !== SERIAL_RC_BURN_OK) throw new Error(`página ${page}: a ECU não confirmou a gravação`);
   }
 
   /** Lê um byte de uma página de configuração da tune (comando 'p' — mesmo
@@ -297,6 +350,8 @@ export class SpeeduinoManager {
     data.fuelTempCorrPct = this.flexEnabled === true ? this._u8(block, 117) : null;
     // status4 = U08, 110; fanStatus = bits [3:3]. fanDuty = U08, 123, ×0.5 (só no modo PWM).
     data.fanOn = (this._u8(block, 110) >> 3) & 0x01;
+    // BIT_STATUS4_BURNPENDING (4): gravação na EEPROM ainda por fazer.
+    data.burnPending = (this._u8(block, 110) >> 4) & 0x01;
     data.fanDutyPct = this._u8(block, 123) * 0.5;
     // batCorrection = U08, 8 (%) — corrige o tempo de abertura do bico pela tensão.
     data.batCorrectionPct = this._u8(block, 8);
@@ -329,19 +384,19 @@ export class SpeeduinoManager {
    * drainBuffer do Android) — sem marcador de resync no protocolo, sobra de
    * uma troca anterior incompleta seria lida como início da próxima
    * resposta, corrompendo tudo dali em diante. */
-  async _sendCommand(payload) {
+  async _sendCommand(payload, { maxResponse = MAX_RESPONSE_SIZE, timeoutMs = READ_TIMEOUT_MS } = {}) {
     this.session.clearBytes();
     await this.session.write(this._wrapRequest(payload));
 
-    const deadline = Date.now() + READ_TIMEOUT_MS;
+    const deadline = Date.now() + timeoutMs;
 
-    await this.session.waitForBytes(2, READ_TIMEOUT_MS);
+    await this.session.waitForBytes(2, timeoutMs);
     if (this.session.byteLength() < 2) return null; // timeout antes de saber o tamanho
 
     const header = this.session.peekBytes(2);
     const responseLength = (header[0] << 8) | header[1];
     const totalLength = 2 + responseLength + 4;
-    if (totalLength > MAX_RESPONSE_SIZE) {
+    if (totalLength > maxResponse) {
       console.warn(`[SPEEDUINO] resposta maior que o esperado (${totalLength} bytes) — ignorando`);
       this.session.clearBytes();
       return null;
