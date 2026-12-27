@@ -56,7 +56,7 @@ const C3_ANSWERS = {
   '010E': '410E94', '0104': '410460', '0106': '41068C', '0107': '410779', '0114': '411490FF',
 };
 
-test('C3: lê sonda comum toda volta e reveza os outros PIDs', async () => {
+test('C3: sonda comum entra no rodízio sem prioridade, junto com os outros PIDs', async () => {
   const elm = fakeElm(C3, C3_ANSWERS);
   const p = new ObdPoller(elm);
   assert.equal(p.o2Kind, 'narrow');
@@ -70,11 +70,12 @@ test('C3: lê sonda comum toda volta e reveza os outros PIDs', async () => {
   assert.equal(s.iatC, 44);
   assert.equal(s.advanceDeg, 10);
   assert.ok(Math.abs(s.o2V - 0.72) < 1e-9);
-  assert.equal(s.lambda, null);
+  assert.equal(s.lambda ?? null, null);
   assert.equal(s.batteryV, 14.1);
-  // sonda em toda volta; rotação bem mais que temperatura
+  // sonda comum no rodízio: menos que a rotação, mais que a temperatura
   const n = (c) => elm.queries.filter((q) => q === c).length;
-  assert.equal(n('0114'), 40);
+  assert.ok(n('0114') < n('010C'), `sonda ${n('0114')} × rpm ${n('010C')}`);
+  assert.ok(n('0114') > n('0105'), `sonda ${n('0114')} × água ${n('0105')}`);
   assert.ok(n('010C') > 3 * n('0105'), `rpm ${n('010C')} × água ${n('0105')}`);
   assert.deepEqual([...p.keys()].sort(), ['advanceDeg', 'batteryV', 'coolantC', 'iatC', 'loadPct', 'ltftPct', 'o2V', 'rpm', 'stftPct', 'tpsPct', 'vssKmh']);
 });
@@ -97,10 +98,33 @@ test('C3 no Bluetooth (~230 ms por pedido): valor não some entre uma leitura e 
     }
   }
   assert.deepEqual(buracos, {});
+  // sonda comum sem prioridade: a rotação volta a cada ~1,3 s (era ~2 s
+  // com a sonda em toda volta)
+  const rpm = elm.queries.filter((q) => q === '010C').length;
+  const o2 = elm.queries.filter((q) => q === '0114').length;
+  assert.ok(t / rpm < 1500, `rotação a cada ${Math.round(t / rpm)} ms`);
+  assert.ok(o2 < rpm, `sonda ${o2} × rotação ${rpm}`);
   // e o link que parou ainda limpa: 20 s sem leitura, tudo some
   const s = p.snapshot(t + 20000);
   assert.equal(s.rpm, null);
   assert.equal(s.coolantC, null);
+});
+
+test('wideband (Omega 3.6) continua em toda volta, fora do rodízio', async () => {
+  const sup = new Set([0x0C, 0x05, 0x34, 0x38]);
+  const elm = fakeElm(sup, { '010C': '410C1F40', '0105': '41056B', '0134': '41348000FF80', '0138': '41388000FF80' });
+  const p = new ObdPoller(elm);
+  assert.equal(p.o2Kind, 'current');
+  assert.ok(!p.items.some((d) => d.sensor), 'wideband não entra no rodízio');
+  let t = 0;
+  for (let i = 0; i < 30; i++) { await p.cycle(() => t); t += 100; }
+  const n = (c) => elm.queries.filter((q) => q === c).length;
+  assert.equal(n('0134'), 30);
+  assert.equal(n('0138'), 30);
+  const s = p.snapshot(t);
+  assert.ok(s.lambda != null && s.lambda2 != null);
+  assert.equal(s.o2V ?? null, null);
+  assert.ok(p.keys().has('lambda') && p.keys().has('lambda2'));
 });
 
 test('PID que não responde sai da lista; snapshot descarta o velho', async () => {

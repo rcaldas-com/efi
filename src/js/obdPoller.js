@@ -7,17 +7,24 @@
 // cuja injeção original tem wideband. Num carro sem wideband (Citroën C3,
 // sonda comum) o log saía vazio e o painel parava ao gravar.
 //
-// Agora é um modo só, independente da tela: as sondas (o que o carro tiver)
-// em toda volta, mais o PID mais atrasado em relação ao intervalo desejado
-// (OBD_PIDS[].ms) — rotação e MAP/TPS rápidos, temperaturas devagar. Sem
-// sonda, até 3 PIDs por volta. O painel, o gráfico e o log leem o mesmo
-// snapshot. Custo: a sonda cai de ~10 Hz pra ~6–7 Hz na USB.
+// Agora é um modo só, independente da tela: sonda wideband em toda volta,
+// mais o PID mais atrasado em relação ao intervalo desejado (OBD_PIDS[].ms)
+// — rotação e MAP/TPS rápidos, temperaturas devagar. Sem wideband, até 3
+// PIDs por volta. O painel, o gráfico e o log leem o mesmo snapshot. Custo:
+// a wideband cai de ~10 Hz pra ~6–7 Hz na USB.
+//
+// Sonda comum (narrowband) entra no rodízio como um PID qualquer, sem
+// prioridade (NARROW_MS): só diz rico/pobre, não serve pra ajustar mistura,
+// e em toda volta ela tomava metade do link — no C3 pelo Bluetooth (~230 ms
+// por pedido) a rotação ia a cada ~2 s e a água a cada ~20 s (12/2026).
+// No rodízio: rotação ~1 s, sonda ~2,5 s, água ~13 s.
 import { OBD_PIDS } from './elm327.js';
 
 // PID que não responde N vezes seguidas sai da lista (carro que não diz
 // quais tem, ou que diz e não responde): cada NO DATA custa um timeout.
 const MAX_FAILS = 8;
 const BATTERY = { key: 'batteryV', ms: 2000 };
+const NARROW_MS = 400; // = STFT/carga: o último dos rápidos
 // Validade dos valores: enquanto as voltas continuam fechando (o link está
 // vivo), o último valor de cada PID vale até a próxima leitura dele — mesmo
 // que demore. No Bluetooth com protocolo lento (Citroën C3, ~230 ms por
@@ -35,8 +42,13 @@ export class ObdPoller {
 
   /** Depois de (re)conectar: refaz a lista com o que o carro tem. */
   reset() {
-    this.items = [...OBD_PIDS.filter((d) => this.elm.has(d.pid)), BATTERY];
     this.sensors = [...(this.elm.o2 ?? [])];
+    const narrow = this.sensors
+      .map((s, i) => (s?.kind === 'narrow' ? { key: i === 0 ? 'o2V' : 'o2V2', ms: NARROW_MS, sensor: s } : null))
+      .filter(Boolean);
+    this.items = [...narrow, ...OBD_PIDS.filter((d) => this.elm.has(d.pid)), BATTERY];
+    // Só wideband é lida em toda volta (posição = banco: 0 → lambda, 1 → lambda2)
+    this.everyCycle = this.sensors.map((s) => (s && s.kind !== 'narrow' ? s : null));
     this.last = new Map();
     this.fails = new Map();
     this.values = {};
@@ -78,33 +90,38 @@ export class ObdPoller {
     return n >= MAX_FAILS;
   }
 
-  /** Uma volta: sondas + os PIDs vencidos. */
+  async _read(d) {
+    if (d === BATTERY) return this.elm.readBatteryVoltage();
+    if (d.sensor) return (await this.elm.readO2(d.sensor)).volts;
+    return this.elm.readPid(d);
+  }
+
+  /** Uma volta: wideband + os PIDs vencidos (sonda comum entre eles). */
   async cycle(now = () => Date.now()) {
     const start = now();
-    for (let i = 0; i < this.sensors.length; i++) {
-      const s = this.sensors[i];
+    for (let i = 0; i < this.everyCycle.length; i++) {
+      const s = this.everyCycle[i];
       if (!s) continue;
       const r = await this.elm.readO2(s);
-      const ok = r.lambda != null || r.volts != null;
       const suf = i === 0 ? '' : '2';
-      this._set(`lambda${suf}`, s.kind === 'narrow' ? null : r.lambda);
-      this._set(`o2V${suf}`, s.kind === 'narrow' ? r.volts : null);
+      this._set(`lambda${suf}`, r.lambda);
       // Sem a lista de suportados (carro não respondeu 0100), a sonda que
       // nunca responde sai: banco 2 de motor com um banco só.
-      if (!this.elm.supported && this._fail(`o2_${i}`, ok)) {
+      if (!this.elm.supported && this._fail(`o2_${i}`, r.lambda != null)) {
+        this.everyCycle[i] = null;
         this.sensors[i] = null;
-        this._set(`lambda${suf}`, null);
-        this._set(`o2V${suf}`, null);
+        delete this.values[`lambda${suf}`];
       }
     }
-    const extras = this.sensors.some(Boolean) ? 1 : 3;
+    const extras = this.everyCycle.some(Boolean) ? 1 : 3;
     for (const d of this.pick(now(), extras)) {
-      const v = d === BATTERY ? await this.elm.readBatteryVoltage() : await this.elm.readPid(d);
+      const v = await this._read(d);
       this.last.set(d.key, now());
       this._set(d.key, v);
       if (this._fail(d.key, v != null)) {
         this.items = this.items.filter((x) => x !== d);
         delete this.values[d.key];
+        if (d.sensor) this.sensors[this.sensors.indexOf(d.sensor)] = null;
       }
     }
     const end = now();

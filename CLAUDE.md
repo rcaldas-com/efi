@@ -146,9 +146,14 @@ O Chrome do Android tem WebSerial, mas só lista portas **Bluetooth**
   a do Omega 3.6, com a conversão do Android; wideband por tensão 0x24+;
   ou sonda comum 0x14+, em volts — o Citroën C3 de um amigo). `OBD_PIDS`
   tem os PIDs padrão com os **nomes de campo da Speeduino**. O
-  `obdPoller.js` é um modo só, qualquer tela, gravando ou não: sondas em
+  `obdPoller.js` é um modo só, qualquer tela, gravando ou não: wideband em
   toda volta + o PID mais atrasado pro intervalo dele (rotação 150 ms,
-  temperatura 2 s, baro 10 s); PID que não responde 8× sai. O último valor de
+  temperatura 2 s, baro 10 s); PID que não responde 8× sai. **Sonda comum
+  entra no rodízio sem prioridade** (400 ms, como STFT/carga): só diz
+  rico/pobre e em toda volta tomava metade do link — no C3 pelo Bluetooth a
+  rotação caiu de ~1,2 s (versão de antes, que no painel lia só 5 PIDs e
+  nenhuma sonda) pra ~2 s; no rodízio volta a ~1,3 s, sonda ~2 s, água
+  ~7 s (simulação com 230 ms por pedido). O último valor de
   cada PID vale até a próxima leitura dele enquanto as voltas fecham (link
   vivo); volta parada por max(2 s, 3× a duração normal) zera tudo. Antes
   vencia por idade (max(1,5 s, 3× o intervalo desejado)) e, no Bluetooth
