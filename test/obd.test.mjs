@@ -79,6 +79,30 @@ test('C3: lê sonda comum toda volta e reveza os outros PIDs', async () => {
   assert.deepEqual([...p.keys()].sort(), ['advanceDeg', 'batteryV', 'coolantC', 'iatC', 'loadPct', 'ltftPct', 'o2V', 'rpm', 'stftPct', 'tpsPct', 'vssKmh']);
 });
 
+test('C3 no Bluetooth (~230 ms por pedido): valor não some entre uma leitura e outra', async () => {
+  // log de 26/12: cada PID voltava a cada 2–6 s e sumia depois de 1,5 s
+  const elm = fakeElm(C3, C3_ANSWERS);
+  let t = 0;
+  const q = elm.queryPid;
+  elm.queryPid = async (cmd) => { t += 230; return q(cmd); };
+  elm.readBatteryVoltage = async () => { t += 230; return 14.1; };
+  const p = new ObdPoller(elm);
+  const buracos = {};
+  for (let i = 0; i < 200; i++) {
+    await p.cycle(() => t);
+    if (i < 40) continue; // aquecimento: todo PID já lido ao menos 2×
+    const s = p.snapshot(t);
+    for (const k of ['rpm', 'vssKmh', 'coolantC', 'iatC', 'tpsPct', 'ltftPct', 'batteryV', 'o2V']) {
+      if (s[k] == null) buracos[k] = (buracos[k] ?? 0) + 1;
+    }
+  }
+  assert.deepEqual(buracos, {});
+  // e o link que parou ainda limpa: 20 s sem leitura, tudo some
+  const s = p.snapshot(t + 20000);
+  assert.equal(s.rpm, null);
+  assert.equal(s.coolantC, null);
+});
+
 test('PID que não responde sai da lista; snapshot descarta o velho', async () => {
   const elm = fakeElm(new Set([0x0C, 0x0B]), { '010C': '410C1F40' });
   const p = new ObdPoller(elm);

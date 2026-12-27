@@ -11,7 +11,7 @@
 // essencial pra dirigir — configurações, voltagem, pause/resume do log,
 // alternar tela; conexões/alertas/log ficam atrás do botão ☰.
 import { Elm327Manager } from './elm327.js';
-import { SpeeduinoManager } from './speeduino.js';
+import { SpeeduinoManager, EXPECTED_SIGNATURE } from './speeduino.js';
 import { LambdaChartView } from './lambdaChart.js';
 import { DashboardView } from './dashboard.js';
 import { AlertManager } from './alerts.js';
@@ -331,8 +331,18 @@ const speeduinoLink = new DeviceLink({
   maxFailures: SPEEDUINO_MAX_FAILURES,
   setup: async (port, bluetooth) => {
     await speeduino.connect(port, bluetooth);
-    const ok = await speeduino.verifySignature();
-    if (!ok) throw new Error('assinatura não confere — porta errada?');
+    // O motivo aparece no status e no diagnóstico: "não respondeu" (porta
+    // errada; no Bluetooth, módulo fora da Serial0 ou UART ≠ 115200) é
+    // diferente de "respondeu outra versão" (offsets do bloco mudam).
+    const sig = await speeduino.readSignature();
+    if (!sig) {
+      throw new Error(bluetooth || speeduino.session.bluetooth
+        ? 'a ECU não respondeu pelo Bluetooth (módulo na Serial0 a 115200? TunerStudio/outro app conectado?)'
+        : 'não respondeu como Speeduino — porta errada ou TunerStudio aberto?');
+    }
+    if (!sig.startsWith(EXPECTED_SIGNATURE)) {
+      throw new Error(`a ECU respondeu "${sig}": este app lê só ${EXPECTED_SIGNATURE}`);
+    }
     await speeduino.readStoich();
     await speeduino.readConfig();
     const iac = speeduino.iacAlgorithm;

@@ -18,6 +18,14 @@ import { OBD_PIDS } from './elm327.js';
 // quais tem, ou que diz e não responde): cada NO DATA custa um timeout.
 const MAX_FAILS = 8;
 const BATTERY = { key: 'batteryV', ms: 2000 };
+// Validade dos valores: enquanto as voltas continuam fechando (o link está
+// vivo), o último valor de cada PID vale até a próxima leitura dele — mesmo
+// que demore. No Bluetooth com protocolo lento (Citroën C3, ~230 ms por
+// pedido) a volta leva ~0,5 s e o rodízio relê a rotação a cada ~2 s e a
+// água a cada ~20 s; até 12/2026 o valor vencia em max(1,5 s, 3× o intervalo
+// desejado) e o painel piscava, com buracos no log. Volta que não fecha em
+// max(2 s, 3× a duração normal) = link parado: tudo some.
+const ALIVE_MIN_MS = 2000;
 
 export class ObdPoller {
   constructor(elm) {
@@ -32,7 +40,8 @@ export class ObdPoller {
     this.last = new Map();
     this.fails = new Map();
     this.values = {};
-    this.times = {};
+    this.lastCycleEnd = null;
+    this.cycleMs = null;
   }
 
   /** Tipo da sonda do banco 1: 'current' | 'ratio' (wideband) | 'narrow' | null. */
@@ -59,9 +68,8 @@ export class ObdPoller {
       .map((x) => x.d);
   }
 
-  _set(key, value, now) {
+  _set(key, value) {
     this.values[key] = value;
-    this.times[key] = now;
   }
 
   _fail(key, ok) {
@@ -72,38 +80,45 @@ export class ObdPoller {
 
   /** Uma volta: sondas + os PIDs vencidos. */
   async cycle(now = () => Date.now()) {
+    const start = now();
     for (let i = 0; i < this.sensors.length; i++) {
       const s = this.sensors[i];
       if (!s) continue;
       const r = await this.elm.readO2(s);
-      const t = now();
       const ok = r.lambda != null || r.volts != null;
       const suf = i === 0 ? '' : '2';
-      this._set(`lambda${suf}`, s.kind === 'narrow' ? null : r.lambda, t);
-      this._set(`o2V${suf}`, s.kind === 'narrow' ? r.volts : null, t);
+      this._set(`lambda${suf}`, s.kind === 'narrow' ? null : r.lambda);
+      this._set(`o2V${suf}`, s.kind === 'narrow' ? r.volts : null);
       // Sem a lista de suportados (carro não respondeu 0100), a sonda que
       // nunca responde sai: banco 2 de motor com um banco só.
-      if (!this.elm.supported && this._fail(`o2_${i}`, ok)) this.sensors[i] = null;
+      if (!this.elm.supported && this._fail(`o2_${i}`, ok)) {
+        this.sensors[i] = null;
+        this._set(`lambda${suf}`, null);
+        this._set(`o2V${suf}`, null);
+      }
     }
     const extras = this.sensors.some(Boolean) ? 1 : 3;
     for (const d of this.pick(now(), extras)) {
       const v = d === BATTERY ? await this.elm.readBatteryVoltage() : await this.elm.readPid(d);
-      const t = now();
-      this.last.set(d.key, t);
-      this._set(d.key, v, t);
-      if (this._fail(d.key, v != null)) this.items = this.items.filter((x) => x !== d);
+      this.last.set(d.key, now());
+      this._set(d.key, v);
+      if (this._fail(d.key, v != null)) {
+        this.items = this.items.filter((x) => x !== d);
+        delete this.values[d.key];
+      }
     }
+    const end = now();
+    const dur = end - start;
+    this.cycleMs = this.cycleMs == null ? dur : 0.8 * this.cycleMs + 0.2 * dur;
+    this.lastCycleEnd = end;
   }
 
-  /** Últimos valores, sem os velhos demais (cada um pelo próprio intervalo:
-   * baro a cada 10 s continua valendo; rotação de 2 s atrás não). */
+  /** Último valor de cada PID, enquanto o link estiver vivo (ver ALIVE_MIN_MS). */
   snapshot(now = Date.now()) {
     const out = { timestamp: now, o2Kind: this.o2Kind };
-    const ms = Object.fromEntries(this.items.map((d) => [d.key, d.ms]));
-    for (const [k, v] of Object.entries(this.values)) {
-      const limit = Math.max(1500, 3 * (ms[k] ?? 300));
-      out[k] = now - this.times[k] <= limit ? v : null;
-    }
+    const alive = this.lastCycleEnd != null &&
+      now - this.lastCycleEnd <= Math.max(ALIVE_MIN_MS, 3 * (this.cycleMs ?? 0));
+    for (const [k, v] of Object.entries(this.values)) out[k] = alive ? v : null;
     return out;
   }
 }

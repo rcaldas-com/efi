@@ -148,7 +148,12 @@ O Chrome do Android tem WebSerial, mas só lista portas **Bluetooth**
   tem os PIDs padrão com os **nomes de campo da Speeduino**. O
   `obdPoller.js` é um modo só, qualquer tela, gravando ou não: sondas em
   toda volta + o PID mais atrasado pro intervalo dele (rotação 150 ms,
-  temperatura 2 s, baro 10 s); PID que não responde 8× sai. Antes eram
+  temperatura 2 s, baro 10 s); PID que não responde 8× sai. O último valor de
+  cada PID vale até a próxima leitura dele enquanto as voltas fecham (link
+  vivo); volta parada por max(2 s, 3× a duração normal) zera tudo. Antes
+  vencia por idade (max(1,5 s, 3× o intervalo desejado)) e, no Bluetooth
+  com o C3 (~230 ms por pedido, água relida a cada ~20 s), o painel piscava
+  e o log saía com buracos (12/2026). Antes eram
   dois modos (só wideband na tela de lambda/gravando; só RPM/temp no
   painel): o log do C3 saía só com cabeçalho e o painel parava ao gravar.
   Custo: a sonda cai de ~10 Hz pra ~6–7 Hz na USB. O menu mostra

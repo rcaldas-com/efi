@@ -29,7 +29,7 @@ const SERIAL_RC_BURN_OK = 0x04;
 export const PAGE_CHUNK = 128;
 const PAGE_RESPONSE_MAX = 2 + 1 + PAGE_CHUNK + 4;
 const PAGE_TIMEOUT_MS = 1500;
-const EXPECTED_SIGNATURE = 'speeduino 202501';
+export const EXPECTED_SIGNATURE = 'speeduino 202501';
 
 // tamanho[2] + SERIAL_RC_OK(1) + bloco(130) + CRC[4], com folga.
 const MAX_RESPONSE_SIZE = 2 + 1 + OCH_BLOCK_SIZE + 4 + 8;
