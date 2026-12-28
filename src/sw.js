@@ -7,6 +7,14 @@
 // melhor que esperar a rede (que no carro pode nem existir) antes de abrir.
 //
 // /api/ nunca passa pelo cache (backend de firmware, só em dev por enquanto).
+//
+// Toda busca daqui ignora o cache HTTP do navegador: a Cloudflare troca o
+// "no-cache" do nginx por max-age=14400 (Browser Cache TTL da zona), e um
+// fetch normal pegava por até 4 h a cópia guardada no celular — a versão
+// nova não chegava abrindo e fechando (12/2026), e cada arquivo vencia numa
+// hora diferente (app.js novo com obdPoller.js velho = app que não abre).
+// Instalar usa 'reload' (sempre da rede); a atualização em segundo plano usa
+// 'no-cache' (revalida pelo ETag: 304 barato quando nada mudou).
 const CACHE = 'efi';
 
 // O mínimo pra abrir offline na primeira vez; o resto entra no cache
@@ -40,7 +48,7 @@ const SHELL = [
 ];
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(SHELL)));
+  event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(SHELL.map((u) => new Request(u, { cache: 'reload' })))));
   self.skipWaiting();
 });
 
@@ -60,7 +68,8 @@ self.addEventListener('fetch', (event) => {
   event.respondWith(
     caches.open(CACHE).then(async (cache) => {
       const cached = await cache.match(req, { ignoreSearch: true });
-      const network = fetch(req)
+      // Pela URL (não pelo req): pedido de navegação não aceita RequestInit.
+      const network = fetch(req.url, { cache: 'no-cache' })
         .then((res) => {
           if (res.ok) cache.put(req, res.clone());
           return res;
