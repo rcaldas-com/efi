@@ -23,21 +23,21 @@ const hex2 = (n) => n.toString(16).toUpperCase().padStart(2, '0');
 // outro sem saber de onde veio. `ms` é o intervalo desejado entre leituras:
 // o que muda rápido (rotação, MAP, TPS) vem antes do que muda devagar.
 export const OBD_PIDS = [
-  { pid: 0x0C, key: 'rpm', n: 2, ms: 150, f: (a, b) => Math.floor((256 * a + b) / 4) },
-  { pid: 0x0B, key: 'mapKpa', n: 1, ms: 200, f: (a) => a },
-  { pid: 0x11, key: 'tpsPct', n: 1, ms: 200, f: (a) => (a * 100) / 255 },
-  { pid: 0x0D, key: 'vssKmh', n: 1, ms: 300, f: (a) => a },
-  { pid: 0x0E, key: 'advanceDeg', n: 1, ms: 300, f: (a) => a / 2 - 64 },
-  { pid: 0x04, key: 'loadPct', n: 1, ms: 400, f: (a) => (a * 100) / 255 },
-  { pid: 0x10, key: 'mafGs', n: 2, ms: 400, f: (a, b) => (256 * a + b) / 100 },
-  { pid: 0x06, key: 'stftPct', n: 1, ms: 400, f: (a) => ((a - 128) * 100) / 128 },
-  { pid: 0x44, key: 'lambdaTarget', n: 2, ms: 500, f: (a, b) => (2 * (256 * a + b)) / 65536 },
-  { pid: 0x5E, key: 'fuelRateLph', n: 2, ms: 500, f: (a, b) => (256 * a + b) / 20 },
-  { pid: 0x05, key: 'coolantC', n: 1, ms: 2000, f: (a) => a - 40 },
-  { pid: 0x0F, key: 'iatC', n: 1, ms: 2000, f: (a) => a - 40 },
-  { pid: 0x07, key: 'ltftPct', n: 1, ms: 3000, f: (a) => ((a - 128) * 100) / 128 },
-  { pid: 0x33, key: 'baroKpa', n: 1, ms: 10000, f: (a) => a },
-  { pid: 0x52, key: 'ethanolPct', n: 1, ms: 10000, f: (a) => (a * 100) / 255 },
+  { pid: 0x0C, key: 'rpm', nome: 'Rotação', n: 2, ms: 150, f: (a, b) => Math.floor((256 * a + b) / 4) },
+  { pid: 0x0B, key: 'mapKpa', nome: 'MAP', n: 1, ms: 200, f: (a) => a },
+  { pid: 0x11, key: 'tpsPct', nome: 'TPS (acelerador)', n: 1, ms: 200, f: (a) => (a * 100) / 255 },
+  { pid: 0x0D, key: 'vssKmh', nome: 'Velocidade', n: 1, ms: 300, f: (a) => a },
+  { pid: 0x0E, key: 'advanceDeg', nome: 'Ponto', n: 1, ms: 300, f: (a) => a / 2 - 64 },
+  { pid: 0x04, key: 'loadPct', nome: 'Carga do motor', n: 1, ms: 400, f: (a) => (a * 100) / 255 },
+  { pid: 0x10, key: 'mafGs', nome: 'MAF', n: 2, ms: 400, f: (a, b) => (256 * a + b) / 100 },
+  { pid: 0x06, key: 'stftPct', nome: 'Trim curto', n: 1, ms: 400, f: (a) => ((a - 128) * 100) / 128 },
+  { pid: 0x44, key: 'lambdaTarget', nome: 'Lambda alvo', n: 2, ms: 500, f: (a, b) => (2 * (256 * a + b)) / 65536 },
+  { pid: 0x5E, key: 'fuelRateLph', nome: 'Consumo (da ECU)', n: 2, ms: 500, f: (a, b) => (256 * a + b) / 20 },
+  { pid: 0x05, key: 'coolantC', nome: 'Água', n: 1, ms: 2000, f: (a) => a - 40 },
+  { pid: 0x0F, key: 'iatC', nome: 'Ar admitido', n: 1, ms: 2000, f: (a) => a - 40 },
+  { pid: 0x07, key: 'ltftPct', nome: 'Trim longo', n: 1, ms: 3000, f: (a) => ((a - 128) * 100) / 128 },
+  { pid: 0x33, key: 'baroKpa', nome: 'Pressão atmosférica', n: 1, ms: 10000, f: (a) => a },
+  { pid: 0x52, key: 'ethanolPct', nome: 'Etanol', n: 1, ms: 10000, f: (a) => (a * 100) / 255 },
 ];
 
 /** Bitmap de "PIDs suportados" (resposta de 0100/0120/0140…): pode vir de
@@ -91,6 +91,12 @@ export class Elm327Manager {
     this.supported = null;
     this.protocol = null;
     this.o2 = pickO2Sensors(null);
+    // Pedido com o nº de respostas no fim ("010C1"): o ELM327 devolve assim
+    // que a 1ª chega, sem esperar o tempo limite por outra ECU. Testado ao
+    // conectar (clone que não entende responde "?").
+    this.oneResponse = false;
+    // Média de ms por pedido à ECU (diagnóstico: menu e registro).
+    this.msPerRequest = null;
   }
 
   /** port: porta já autorizada (reconexão); sem ela, abre o seletor. */
@@ -121,7 +127,9 @@ export class Elm327Manager {
     await this._cmd('0100');   // warm-up — primeira consulta real costuma demorar mais
 
     await this.detect();
-    console.log('[ELM327] inicializado (modo rápido)', this.protocol, this.supportedList());
+    this.oneResponse = parseSupported(await this.queryPid('01001'), 0x00).size > 0;
+    this.msPerRequest = null;
+    console.log('[ELM327] inicializado (modo rápido)', this.protocol, this.supportedList(), 'resposta única', this.oneResponse);
   }
 
   /** Lê os bitmaps de PIDs suportados (0100, 0120, 0140, 0160 — cada um diz
@@ -151,9 +159,14 @@ export class Elm327Manager {
     return this.supported ? this.supported.has(pid) : true;
   }
 
+  /** Pedido do modo 01 (com o nº de respostas, se o adaptador aceita). */
+  _mode01(pid) {
+    return `01${hex2(pid)}${this.oneResponse ? '1' : ''}`;
+  }
+
   /** Um PID da tabela OBD_PIDS → valor já convertido, ou null. */
   async readPid(def) {
-    const b = pidBytes(await this.queryPid(`01${hex2(def.pid)}`), def.pid, def.n);
+    const b = pidBytes(await this._timed(this._mode01(def.pid)), def.pid, def.n);
     return b ? def.f(...b) : null;
   }
 
@@ -161,7 +174,7 @@ export class Elm327Manager {
   async readO2(sensor) {
     const out = { lambda: null, current: null, volts: null, stft: null };
     if (!sensor) return out;
-    const b = pidBytes(await this.queryPid(`01${hex2(sensor.pid)}`), sensor.pid, sensor.kind === 'narrow' ? 2 : 4);
+    const b = pidBytes(await this._timed(this._mode01(sensor.pid)), sensor.pid, sensor.kind === 'narrow' ? 2 : 4);
     if (!b) return out;
     if (sensor.kind === 'narrow') {
       out.volts = b[0] / 200;
@@ -175,6 +188,14 @@ export class Elm327Manager {
       out.lambda = out.current <= 0 ? 1.0 + out.current * 0.25 : 1.0 + out.current * 0.5;
     }
     return out;
+  }
+
+  async _timed(cmd) {
+    const t0 = Date.now();
+    const r = await this.queryPid(cmd);
+    const dt = Date.now() - t0;
+    this.msPerRequest = this.msPerRequest == null ? dt : 0.9 * this.msPerRequest + 0.1 * dt;
+    return r;
   }
 
   async _cmd(cmd) {

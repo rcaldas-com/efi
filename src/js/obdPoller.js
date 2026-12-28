@@ -18,12 +18,18 @@
 // e em toda volta ela tomava metade do link — no C3 pelo Bluetooth (~230 ms
 // por pedido) a rotação ia a cada ~2 s e a água a cada ~20 s (12/2026).
 // No rodízio: rotação ~1 s, sonda ~2,5 s, água ~13 s.
+//
+// Sinais escolhidos (Configurações → OBD2, `reset(selecionados)`): só o que
+// está marcado é lido, mostrado e gravado. Cada sinal a mais divide o link;
+// no Bluetooth o app limita a quantidade (ver app.js).
 import { OBD_PIDS } from './elm327.js';
 
 // PID que não responde N vezes seguidas sai da lista (carro que não diz
 // quais tem, ou que diz e não responde): cada NO DATA custa um timeout.
 const MAX_FAILS = 8;
-const BATTERY = { key: 'batteryV', ms: 2000 };
+const BATTERY = { key: 'batteryV', nome: 'Bateria (no adaptador)', ms: 2000 };
+// Id da sonda na seleção (banco 1 e 2, wideband ou comum).
+export const SINAL_SONDA = 'o2';
 const NARROW_MS = 400; // = STFT/carga: o último dos rápidos
 // Validade dos valores: enquanto as voltas continuam fechando (o link está
 // vivo), o último valor de cada PID vale até a próxima leitura dele — mesmo
@@ -40,13 +46,28 @@ export class ObdPoller {
     this.reset();
   }
 
-  /** Depois de (re)conectar: refaz a lista com o que o carro tem. */
-  reset() {
-    this.sensors = [...(this.elm.o2 ?? [])];
+  /** O que o carro conectado oferece, na ordem do painel: [{ key, nome }]. */
+  available() {
+    const out = [];
+    if ((this.elm.o2 ?? []).some(Boolean)) out.push({ key: SINAL_SONDA, nome: 'Sonda' });
+    for (const d of OBD_PIDS) if (this.elm.has(d.pid)) out.push({ key: d.key, nome: d.nome });
+    out.push({ key: BATTERY.key, nome: BATTERY.nome });
+    return out;
+  }
+
+  /** Depois de (re)conectar ou de mudar a escolha: refaz a lista com o que o
+   * carro tem e foi escolhido (selecionados: Set de keys; null = todos). */
+  reset(selecionados = null) {
+    const quer = (k) => !selecionados || selecionados.has(k);
+    this.sensors = quer(SINAL_SONDA) ? [...(this.elm.o2 ?? [])] : [];
     const narrow = this.sensors
       .map((s, i) => (s?.kind === 'narrow' ? { key: i === 0 ? 'o2V' : 'o2V2', ms: NARROW_MS, sensor: s } : null))
       .filter(Boolean);
-    this.items = [...narrow, ...OBD_PIDS.filter((d) => this.elm.has(d.pid)), BATTERY];
+    this.items = [
+      ...narrow,
+      ...OBD_PIDS.filter((d) => this.elm.has(d.pid) && quer(d.key)),
+      ...(quer(BATTERY.key) ? [BATTERY] : []),
+    ];
     // Só wideband é lida em toda volta (posição = banco: 0 → lambda, 1 → lambda2)
     this.everyCycle = this.sensors.map((s) => (s && s.kind !== 'narrow' ? s : null));
     this.last = new Map();
@@ -104,7 +125,8 @@ export class ObdPoller {
       if (!s) continue;
       const r = await this.elm.readO2(s);
       const suf = i === 0 ? '' : '2';
-      this._set(`lambda${suf}`, r.lambda);
+      // Falhou: fica o último valor (não pisca); some se falhar sempre.
+      if (r.lambda != null) this._set(`lambda${suf}`, r.lambda);
       // Sem a lista de suportados (carro não respondeu 0100), a sonda que
       // nunca responde sai: banco 2 de motor com um banco só.
       if (!this.elm.supported && this._fail(`o2_${i}`, r.lambda != null)) {
@@ -117,7 +139,9 @@ export class ObdPoller {
     for (const d of this.pick(now(), extras)) {
       const v = await this._read(d);
       this.last.set(d.key, now());
-      this._set(d.key, v);
+      // Leitura que falha (resposta atrasada, NO DATA de vez em quando) não
+      // apaga o valor: no C3 pelo Bluetooth isso fazia sinal sumir e voltar.
+      if (v != null) this._set(d.key, v);
       if (this._fail(d.key, v != null)) {
         this.items = this.items.filter((x) => x !== d);
         delete this.values[d.key];

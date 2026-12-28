@@ -162,7 +162,27 @@ O Chrome do Android tem WebSerial, mas só lista portas **Bluetooth**
   dois modos (só wideband na tela de lambda/gravando; só RPM/temp no
   painel): o log do C3 saía só com cabeçalho e o painel parava ao gravar.
   Custo: a sonda cai de ~10 Hz pra ~6–7 Hz na USB. O menu mostra
-  protocolo, tipo de sonda e PIDs do carro (`#obd-info`, diagnóstico).
+  protocolo, tipo de sonda, **ms por pedido** e PIDs do carro (`#obd-info`,
+  diagnóstico; 20 s depois de conectar vai pro registro).
+- **Sinais lidos** (menu, bloco do ELM327, 12/2026): lista o que o carro
+  tem (`ObdPoller.available()`); só o marcado é lido, mostrado e gravado
+  (`reset(selecionados)`). Escolha no localStorage por conexão
+  (`efi.obd.sinais.bt` / `.usb`). USB: padrão todos. **Bluetooth: padrão os
+  sinais da 1ª versão do painel** (rotação, velocidade, água, ar, sonda,
+  bateria) **e no máximo 6** (`OBD_BT_MAX`; a bateria, ATRV do adaptador,
+  não conta). Motivo: o C3 pelo Bluetooth leva ~250 ms por pedido; com 12
+  sinais a rotação vinha a cada ~1,5 s (o log dele bate com a simulação),
+  com os 6 a cada ~0,7 s. A versão de antes de 21/12 parecia fluida porque
+  no painel só lia 5. Desenhar e gravar não pesam: o painel só redesenha
+  quando chega dado (sem animação contínua).
+- **Resposta única:** o pedido do modo 01 vai com o nº de respostas no fim
+  (`010C1`) — o ELM327 devolve na 1ª resposta em vez de esperar o tempo
+  limite por outra ECU. Testado ao conectar com `01001` (clone que não
+  entende responde `?` e fica sem); os bitmaps de suportados continuam sem
+  (podem vir de mais de uma ECU). Leitura que falha **mantém o último
+  valor** (some só depois de 8 falhas seguidas, quando sai da lista): no
+  C3 uma resposta atrasada apagava 1–3 sinais por um rodízio. Entre voltas
+  do OBD2 a pausa é 5 ms (era 50).
 - `dashboard.js` — porte de `DashboardView` em Canvas 2D. Leituras que
   dependem da tune só aparecem se ela tiver (lido ao conectar,
   `readConfig()`): FLEX, CONSUMO (VSS ligado) e IAC (lenta por passo ou

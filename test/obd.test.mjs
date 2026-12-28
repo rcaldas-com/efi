@@ -127,6 +127,63 @@ test('wideband (Omega 3.6) continua em toda volta, fora do rodízio', async () =
   assert.ok(p.keys().has('lambda') && p.keys().has('lambda2'));
 });
 
+test('sinais escolhidos: só eles são lidos; available() lista o que o carro tem', async () => {
+  const elm = fakeElm(C3, C3_ANSWERS);
+  const p = new ObdPoller(elm);
+  const disp = p.available().map((x) => x.key);
+  assert.deepEqual(disp, ['o2', 'rpm', 'tpsPct', 'vssKmh', 'advanceDeg', 'loadPct', 'stftPct', 'coolantC', 'iatC', 'ltftPct', 'batteryV']);
+  assert.ok(p.available().every((x) => x.nome), 'todo sinal tem nome');
+  p.reset(new Set(['rpm', 'vssKmh', 'coolantC', 'iatC', 'o2', 'batteryV']));
+  let t = 0;
+  elm.queries.length = 0;
+  for (let i = 0; i < 40; i++) { await p.cycle(() => t); t += 100; }
+  const pedidos = new Set(elm.queries);
+  assert.deepEqual([...pedidos].sort(), ['0105', '010C', '010D', '010F', '0114', 'ATRV']);
+  assert.deepEqual([...p.keys()].sort(), ['batteryV', 'coolantC', 'iatC', 'o2V', 'rpm', 'vssKmh']);
+  // sem a sonda: nem lida, nem coluna
+  p.reset(new Set(['rpm']));
+  assert.equal(p.o2Kind, null);
+  assert.deepEqual([...p.keys()], ['rpm']);
+});
+
+test('C3 no Bluetooth com os 6 sinais principais: rotação a cada ~0,7 s (era ~1,5 s com 12)', async () => {
+  const elm = fakeElm(C3, C3_ANSWERS);
+  let t = 0;
+  const q = elm.queryPid;
+  elm.queryPid = async (cmd) => { t += 250; return q(cmd); };
+  elm.readBatteryVoltage = async () => { t += 60; return 14.1; };
+  const p = new ObdPoller(elm);
+  p.reset(new Set(['rpm', 'vssKmh', 'coolantC', 'iatC', 'o2', 'batteryV']));
+  for (let i = 0; i < 150; i++) await p.cycle(() => t);
+  const n = (c) => elm.queries.filter((x) => x === c).length;
+  assert.ok(t / n('010C') < 800, `rotação a cada ${Math.round(t / n('010C'))} ms`);
+  assert.ok(t / n('0105') < 8000, `água a cada ${Math.round(t / n('0105'))} ms`);
+});
+
+test('leitura que falha de vez em quando mantém o último valor', async () => {
+  const elm = fakeElm(new Set([0x0C]), { '010C': '410C1F40' });
+  const p = new ObdPoller(elm);
+  p.reset(new Set(['rpm']));
+  let t = 0;
+  await p.cycle(() => t);
+  assert.equal(p.snapshot(t).rpm, 2000);
+  const q = elm.queryPid;
+  elm.queryPid = async () => null; // 3 falhas seguidas (< MAX_FAILS)
+  for (let i = 0; i < 3; i++) { t += 200; await p.cycle(() => t); }
+  assert.equal(p.snapshot(t).rpm, 2000);
+  elm.queryPid = q;
+});
+
+test('resposta única: pedido do modo 01 com o nº de respostas no fim', async () => {
+  const elm = fakeElm(new Set([0x0C]), { '010C1': '410C1F40', '010C': '410C0FA0' });
+  const def = { pid: 0x0C, key: 'rpm', n: 2, ms: 150, f: (a, b) => Math.floor((256 * a + b) / 4) };
+  assert.equal(await elm.readPid(def), 1000);
+  elm.oneResponse = true;
+  assert.equal(await elm.readPid(def), 2000);
+  assert.deepEqual(elm.queries, ['010C', '010C1']);
+  assert.ok(elm.msPerRequest != null);
+});
+
 test('PID que não responde sai da lista; snapshot descarta o velho', async () => {
   const elm = fakeElm(new Set([0x0C, 0x0B]), { '010C': '410C1F40' });
   const p = new ObdPoller(elm);

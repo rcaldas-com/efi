@@ -659,6 +659,16 @@ body {
   line-height: 1.4;
 }
 
+/* Sinais do OBD2 (menu, bloco do ELM327). */
+#obd-sinais summary {
+  margin-top: 8px;
+  color: var(--faint);
+  cursor: pointer;
+}
+#obd-sinais[hidden] { display: none; }
+#obd-sinais .field.check { margin: 4px 0; }
+#obd-sinais input:disabled { opacity: 0.35; }
+
 /* Diagnóstico (menu): registro que sobrevive à recarga, pra copiar. */
 #diag-box summary {
   margin-top: 8px;

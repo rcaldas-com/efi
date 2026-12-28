@@ -18,7 +18,7 @@ import { AlertManager } from './alerts.js';
 import { MslLogger, listDeviceLogs, downloadDeviceLog, deleteDeviceLog, deviceLogSize } from './mslLogger.js';
 import { FuelTrip, calibratedFactor, CC_MIN_PER_LB_H } from './fuelTrip.js';
 import { Odometer } from './odometer.js';
-import { ObdPoller } from './obdPoller.js';
+import { ObdPoller, SINAL_SONDA } from './obdPoller.js';
 import { api, loginUrl } from './carApi.js';
 import { serialAvailable, bluetoothAvailable } from './usbSerial.js';
 import { DeviceLink } from './deviceLink.js';
@@ -27,6 +27,9 @@ import { VERSION } from './version.js';
 import { diag, diagText, diagClear, onDiag, withTimeout } from './diag.js';
 
 const POLL_INTERVAL_MS = 50; // igual ao Android — os PIDs/timeouts do ELM327 já controlam o ritmo real
+// Entre voltas do OBD2: só um respiro pro navegador. Cada pedido já leva
+// 50–250 ms; 50 ms de pausa a cada volta de 3 pedidos era ~7% do link.
+const OBD_POLL_GAP_MS = 5;
 
 const els = {
   diagBox: document.getElementById('diag-box'),
@@ -43,6 +46,9 @@ const els = {
   chipLink: document.getElementById('chip-link'),
   barFan: document.getElementById('bar-fan'),
   obdInfo: document.getElementById('obd-info'),
+  obdSinais: document.getElementById('obd-sinais'),
+  obdSinaisLista: document.getElementById('obd-sinais-lista'),
+  obdSinaisHint: document.getElementById('obd-sinais-hint'),
   btnToggleScreen: document.getElementById('btn-toggle-screen'),
 
   btnConnect: document.getElementById('btn-connect'),
@@ -204,9 +210,9 @@ const elmLink = new DeviceLink({
   onUp: () => {
     diag(`elm327: conectado${elm327.session.bluetooth ? ' (Bluetooth)' : ''}, protocolo ${elm327.protocol ?? '?'}`);
     setStatus(elm327.session.bluetooth ? 'Conectado (Bluetooth)' : 'Conectado');
-    obdPoller.reset();
-    mslLogger.setObdKeys(obdPoller.keys());
+    aplicarSinais();
     renderObdInfo();
+    medirDepois();
     updateConnectButtons();
     startPolling();
     updateWakeLock();
@@ -215,6 +221,7 @@ const elmLink = new DeviceLink({
     stopPolling();
     mslLogger.setObdKeys(null);
     renderObdInfo();
+    renderObdSinais();
     updateConnectButtons();
     updateWakeLock();
   },
@@ -273,7 +280,7 @@ async function pollLoop() {
     console.warn('[ELM327] poll:', e);
   }
   if (polling) {
-    pollTimer = setTimeout(pollLoop, POLL_INTERVAL_MS);
+    pollTimer = setTimeout(pollLoop, OBD_POLL_GAP_MS);
   }
 }
 
@@ -313,10 +320,83 @@ function speeduinoGivesSpeed() {
 /** Protocolo, sonda e PIDs do carro, no menu (diagnóstico pra carro novo). */
 function renderObdInfo() {
   if (!elm327.isConnected()) { els.obdInfo.textContent = ''; return; }
-  const kind = { current: 'wideband (corrente)', ratio: 'wideband (tensão)', narrow: 'comum (0–1 V)' }[obdPoller.o2Kind] ?? 'nenhuma lida';
+  const kind = { current: 'wideband (corrente)', ratio: 'wideband (tensão)', narrow: 'comum (0–1 V)' }[elm327.o2?.[0]?.kind] ?? 'nenhuma';
   const pids = elm327.supportedList();
-  els.obdInfo.textContent = `Protocolo ${elm327.protocol ?? '?'} · sonda ${kind} · ` +
+  const ms = elm327.msPerRequest != null ? ` · ~${Math.round(elm327.msPerRequest)} ms por pedido` : '';
+  els.obdInfo.textContent = `Protocolo ${elm327.protocol ?? '?'} · sonda ${kind}${ms}` +
+    `${elm327.oneResponse ? '' : ' · sem resposta única'} · ` +
     (pids ? `PIDs: ${pids}` : 'o carro não informou os PIDs');
+}
+
+// ---- Sinais do OBD2 (o que ler) ----
+// Cada sinal a mais divide o link: na USB (~50 ms por pedido) dá pra ler
+// tudo; no Bluetooth com protocolo lento (C3: ~250 ms) 12 sinais deixavam a
+// rotação a cada ~1,5 s. Escolha salva por tipo de conexão; no Bluetooth o
+// padrão são os sinais da 1ª versão do painel (rotação, velocidade, água,
+// ar, sonda, bateria) e há um teto. A bateria (ATRV) é do próprio
+// adaptador, rápida: não conta no teto.
+const OBD_BT_MAX = 6;
+const OBD_BT_PADRAO = ['rpm', 'vssKmh', 'coolantC', 'iatC', SINAL_SONDA, 'batteryV'];
+const NAO_CONTA = new Set(['batteryV']);
+
+const obdTransporte = () => (elm327.session.bluetooth ? 'bt' : 'usb');
+
+function sinaisEscolhidos() {
+  const t = obdTransporte();
+  const disp = obdPoller.available().map((x) => x.key);
+  let sel;
+  try { sel = JSON.parse(localStorage.getItem(`efi.obd.sinais.${t}`) || 'null'); } catch { sel = null; }
+  if (!Array.isArray(sel)) sel = t === 'bt' ? OBD_BT_PADRAO : disp;
+  sel = disp.filter((k) => sel.includes(k));
+  if (t === 'bt') {
+    let n = 0;
+    sel = sel.filter((k) => NAO_CONTA.has(k) || ++n <= OBD_BT_MAX);
+  }
+  return new Set(sel);
+}
+
+function aplicarSinais() {
+  obdPoller.reset(sinaisEscolhidos());
+  // Gravando, as colunas do arquivo já foram decididas; vale pro próximo log.
+  mslLogger.setObdKeys(obdPoller.keys());
+  renderObdSinais();
+}
+
+function renderObdSinais() {
+  if (!elm327.isConnected()) { els.obdSinais.hidden = true; return; }
+  const bt = obdTransporte() === 'bt';
+  const sel = sinaisEscolhidos();
+  const contam = [...sel].filter((k) => !NAO_CONTA.has(k)).length;
+  els.obdSinais.hidden = false;
+  els.obdSinaisHint.textContent = bt
+    ? `Bluetooth: até ${OBD_BT_MAX} sinais (${contam} escolhidos; a bateria não conta). Menos sinais, leitura mais rápida.`
+    : 'USB: pode ler todos. Menos sinais, leitura mais rápida.';
+  els.obdSinaisLista.innerHTML = obdPoller.available().map(({ key, nome }) => {
+    const on = sel.has(key);
+    const travado = bt && !on && !NAO_CONTA.has(key) && contam >= OBD_BT_MAX;
+    return `<label class="field check">${nome}<input type="checkbox" data-sinal="${key}" ${on ? 'checked' : ''} ${travado ? 'disabled' : ''}></label>`;
+  }).join('');
+}
+
+els.obdSinaisLista.addEventListener('change', (ev) => {
+  const k = ev.target.dataset?.sinal;
+  if (!k) return;
+  const sel = sinaisEscolhidos();
+  if (ev.target.checked) sel.add(k); else sel.delete(k);
+  localStorage.setItem(`efi.obd.sinais.${obdTransporte()}`, JSON.stringify([...sel]));
+  diag(`obd: sinais (${obdTransporte()}) = ${[...sel].join(', ')}`);
+  aplicarSinais();
+});
+
+/** Registra no diagnóstico a velocidade real do link, já estabilizada. */
+let medirTimer = null;
+function medirDepois() {
+  clearTimeout(medirTimer);
+  medirTimer = setTimeout(() => {
+    if (!elm327.isConnected() || elm327.msPerRequest == null) return;
+    diag(`elm327: ~${Math.round(elm327.msPerRequest)} ms por pedido, ${obdPoller.items.length + obdPoller.everyCycle.filter(Boolean).length} sinais, resposta única ${elm327.oneResponse ? 'sim' : 'não'}`);
+    if (!els.settingsPanel.hidden) renderObdInfo();
+  }, 20000);
 }
 
 // ---- Speeduino ----
@@ -493,6 +573,8 @@ function openSettings() {
   renderBackgroundState();
   renderOdometer();
   loadOdometerCars();
+  renderObdInfo();
+  renderObdSinais();
   els.settingsPanel.hidden = false;
   syncBack();
 }

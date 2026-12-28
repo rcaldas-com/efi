@@ -85,6 +85,11 @@
           </div>
           <button id="btn-disconnect" class="btn danger-outline" hidden>Desconectar</button>
           <p id="obd-info" class="hint"></p>
+          <details id="obd-sinais" hidden>
+            <summary>Sinais lidos</summary>
+            <p id="obd-sinais-hint" class="hint"></p>
+            <div id="obd-sinais-lista"></div>
+          </details>
         </div>
         <p id="bt-hint" class="hint" hidden>Bluetooth: pareie o módulo (HC-05/HC-06) ou o ELM327 nas configurações
           do celular ou do computador antes de conectar. Na Speeduino v0.4 o módulo fica na mesma serial da USB:
