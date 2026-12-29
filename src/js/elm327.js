@@ -5,6 +5,19 @@ import { SerialSession } from './serial.js';
 
 const BAUD_RATE = 38400;
 const READ_TIMEOUT_MS = 400; // igual ao Android — respostas rápidas, ATST0A já limita o ELM327 a ~40ms por tentativa
+// Resposta que passa dos 400 ms (protocolo lento, Bluetooth): espera o resto
+// em vez de mandar o próximo pedido com o ELM327 ainda respondendo — o
+// caractere novo interrompe ("STOPPED") e a resposta atrasada vinha como se
+// fosse do pedido seguinte. No C3 pelo Bluetooth isso dava 1–3 leituras
+// falhas seguidas (12/2026). 3 s cobre o init lento do ISO 9141 (5 baud,
+// ~2,6 s), que o ELM327 refaz quando a ECU volta (ignição religada):
+// interrompido, não conectava nunca. A queda do link é percebida pela
+// leitura da porta (DeviceLink), não por isto.
+const LATE_MS = 3000;
+// 0100 da detecção: sem protocolo achado, o ELM327 procura (ISO 9141/KWP com
+// init lento leva segundos). Com 400 ms a detecção falhava às vezes:
+// "Protocolo ?", sem lista de PIDs e sonda errada (C3, 12/2026).
+const SEARCH_TIMEOUT_MS = 10000;
 
 // CH340, FTDI, CP2102, Prolific — mesma lista do device_filter.xml do app
 // Android (clones de ELM327 USB mais comuns).
@@ -124,26 +137,27 @@ export class Elm327Manager {
     await this._cmd('ATAT2');  // adaptive timing agressivo
     await this._cmd('ATST0A'); // timeout curto (10 * 4ms)
     await this._cmd('ATSP0');  // protocolo automático
-    await this._cmd('0100');   // warm-up — primeira consulta real costuma demorar mais
 
-    await this.detect();
-    this.oneResponse = parseSupported(await this.queryPid('01001'), 0x00).size > 0;
+    await this.detect(); // o 0100 dela procura o protocolo
     this.msPerRequest = null;
     console.log('[ELM327] inicializado (modo rápido)', this.protocol, this.supportedList(), 'resposta única', this.oneResponse);
   }
 
   /** Lê os bitmaps de PIDs suportados (0100, 0120, 0140, 0160 — cada um diz
-   * se o próximo existe) e escolhe as sondas. */
+   * se o próximo existe) e escolhe as sondas. Também chamada de novo pelo
+   * app enquanto não houver lista (ignição desligada ao conectar). */
   async detect() {
     let supported = null;
     for (const base of [0x00, 0x20, 0x40, 0x60]) {
       if (base && !supported?.has(base)) break;
-      const got = parseSupported(await this.queryPid(`01${hex2(base)}`), base);
+      const resp = await this.queryPid(`01${hex2(base)}`, base ? READ_TIMEOUT_MS : SEARCH_TIMEOUT_MS);
+      const got = parseSupported(resp, base);
       if (!got.size) break;
       supported = new Set([...(supported ?? []), ...got]);
     }
     this.supported = supported;
     this.o2 = pickO2Sensors(supported);
+    this.oneResponse = !!supported && parseSupported(await this.queryPid('01001'), 0x00).size > 0;
     try {
       this.protocol = (await this._cmd('ATDPN')).replace(/[\r\n>\s]/g, '') || null;
     } catch { this.protocol = null; }
@@ -198,16 +212,18 @@ export class Elm327Manager {
     return r;
   }
 
-  async _cmd(cmd) {
+  async _cmd(cmd, timeoutMs = READ_TIMEOUT_MS) {
     await this.session.write(cmd + '\r');
-    return this.session.readUntil('>', READ_TIMEOUT_MS);
+    const r = await this.session.readUntil('>', timeoutMs);
+    if (r.includes('>')) return r;
+    return r + await this.session.readUntil('>', LATE_MS);
   }
 
   /** Envia um PID e devolve a resposta limpa (maiúscula, sem \r\n espaço >),
    * ou null se vier erro/sem dado — mesmo contrato do queryPid() original. */
-  async queryPid(pid) {
+  async queryPid(pid, timeoutMs = READ_TIMEOUT_MS) {
     try {
-      const raw = await this._cmd(pid);
+      const raw = await this._cmd(pid, timeoutMs);
       const cleaned = raw.replace(/[\r\n>\s]/g, '').toUpperCase();
       if (!cleaned) return null;
       if (cleaned.includes('NODATA') || cleaned.includes('ERROR') ||

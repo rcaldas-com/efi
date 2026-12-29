@@ -194,6 +194,79 @@ test('PID que não responde sai da lista; snapshot descarta o velho', async () =
   assert.equal(p.snapshot(t + 5000).rpm, null);
 });
 
+test('ignição desligada: nenhum PID sai da lista; valores da ECU somem e voltam', async () => {
+  // vídeo do C3 de 29/12: desligou o motor, todo PID falhou 8× e saiu — o
+  // painel ficou em "—" até reconectar
+  const elm = fakeElm(C3, C3_ANSWERS);
+  let t = 0;
+  let ecu = false; // conectou com a ignição desligada
+  const q = elm.queryPid;
+  elm.queryPid = async (cmd) => { t += 100; return ecu ? q(cmd) : null; };
+  elm.readBatteryVoltage = async () => { t += 30; return 12.3; };
+  const p = new ObdPoller(elm);
+  const n = p.items.length;
+  for (let i = 0; i < 100; i++) await p.cycle(() => t);
+  assert.equal(p.items.length, n, 'ao conectar');
+  assert.equal(p.snapshot(t).rpm ?? null, null);
+  ecu = true;
+  for (let i = 0; i < 30; i++) await p.cycle(() => t);
+  assert.equal(p.snapshot(t).rpm, 2053);
+  ecu = false; // desligou andando: ~60 s
+  for (let i = 0; i < 200; i++) await p.cycle(() => t);
+  assert.equal(p.items.length, n, 'desligada no meio');
+  let s = p.snapshot(t);
+  assert.equal(s.rpm, null);
+  assert.equal(s.coolantC, null);
+  assert.equal(s.o2V, null);
+  assert.equal(s.batteryV, 12.3, 'bateria é do adaptador');
+  ecu = true;
+  for (let i = 0; i < 30; i++) await p.cycle(() => t);
+  s = p.snapshot(t);
+  assert.equal(s.rpm, 2053);
+  assert.equal(s.coolantC, 67);
+});
+
+/** Sessão serial falsa: resposta por comando; registra o tempo limite pedido. */
+function fakeSession(answers) {
+  const s = { last: '', timeouts: [] };
+  s.write = async (x) => { s.last = x.trim(); };
+  s.readUntil = async (_, ms) => {
+    s.timeouts.push([s.last, ms]);
+    const a = answers[s.last];
+    return (Array.isArray(a) ? a.shift() : a) ?? 'NO DATA\r\r>';
+  };
+  return s;
+}
+
+test('resposta atrasada: espera o resto em vez de mandar o próximo pedido', async () => {
+  const elm = new Elm327Manager();
+  // 1ª leitura vence os 400 ms com metade da resposta; o resto chega depois
+  elm.session = fakeSession({ '010C': ['410C1F', '40\r\r>'] });
+  assert.equal(await elm.readPid(OBD_PIDS[0]), 2000);
+  assert.deepEqual(elm.session.timeouts.map(([c]) => c), ['010C', '010C']);
+  assert.ok(elm.session.timeouts[1][1] >= 2500, 'cobre o init lento do ISO 9141');
+});
+
+test('detecção: o 0100 espera a busca do protocolo; resposta única testada', async () => {
+  const elm = new Elm327Manager();
+  elm.session = fakeSession({
+    '0100': 'SEARCHING...\r410000180000\r\r>', // 0C e 0D
+    '01001': '410000180000\r\r>',
+    ATDPN: 'A3\r\r>',
+  });
+  await elm.detect();
+  assert.deepEqual(elm.session.timeouts[0], ['0100', 10000]);
+  assert.deepEqual([...elm.supported].sort(), [0x0C, 0x0D]);
+  assert.equal(elm.oneResponse, true);
+  assert.equal(elm.protocol, 'A3');
+  // sem resposta (ignição desligada): sem lista, sem resposta única
+  const off = new Elm327Manager();
+  off.session = fakeSession({ '0100': 'SEARCHING...\rUNABLE TO CONNECT\r\r>' });
+  await off.detect();
+  assert.equal(off.supported, null);
+  assert.equal(off.oneResponse, false);
+});
+
 test('log só com OBD2: cabeçalho próprio, sem colunas da Speeduino', async () => {
   const { DeviceSink } = await import('../src/js/mslLogger.js');
   const orig = MslLogger.savesToChosenFile;

@@ -10,7 +10,7 @@
 // UI: barra inferior mínima (mesmo papel da barra do APK) com só o
 // essencial pra dirigir — configurações, voltagem, pause/resume do log,
 // alternar tela; conexões/alertas/log ficam atrás do botão ☰.
-import { Elm327Manager } from './elm327.js';
+import { Elm327Manager, OBD_PIDS } from './elm327.js';
 import { SpeeduinoManager, EXPECTED_SIGNATURE } from './speeduino.js';
 import { LambdaChartView } from './lambdaChart.js';
 import { DashboardView } from './dashboard.js';
@@ -206,6 +206,9 @@ const elmLink = new DeviceLink({
   storageKey: 'efi.device.elm327',
   manager: elm327,
   setup: (port, bluetooth) => elm327.connect(port, bluetooth),
+  // A busca de protocolo com a ignição desligada leva até ~13 s (elm327.js),
+  // fora abrir o Bluetooth: com os 15 s padrão a reconexão entrava em laço.
+  setupTimeoutMs: 30000,
   onStatus: setStatus,
   onUp: () => {
     diag(`elm327: conectado${elm327.session.bluetooth ? ' (Bluetooth)' : ''}, protocolo ${elm327.protocol ?? '?'}`);
@@ -213,6 +216,7 @@ const elmLink = new DeviceLink({
     aplicarSinais();
     renderObdInfo();
     medirDepois();
+    redetectarEm = Date.now() + REDETECTAR_MS;
     updateConnectButtons();
     startPolling();
     updateWakeLock();
@@ -284,7 +288,24 @@ async function pollLoop() {
   }
 }
 
+// Carro que não informou os PIDs ao conectar (ignição desligada, busca de
+// protocolo que não terminou): sem a lista, o app tenta todos os PIDs e a
+// sonda errada (wideband do Omega). Tenta detectar de novo a cada 15 s; achou
+// → refaz a lista de sinais. Carro que nunca informa custa 1–2 pedidos a cada
+// 15 s.
+const REDETECTAR_MS = 15000;
+let redetectarEm = 0;
+
 async function pollOnce() {
+  if (elm327.supported == null && Date.now() >= redetectarEm) {
+    redetectarEm = Date.now() + REDETECTAR_MS;
+    await elm327.detect();
+    if (elm327.supported) {
+      diag(`elm327: PIDs detectados depois de conectar, protocolo ${elm327.protocol ?? '?'}`);
+      aplicarSinais();
+      renderObdInfo();
+    }
+  }
   // Um modo só, qualquer tela, gravando ou não: sondas em toda volta e os
   // outros PIDs revezando (obdPoller.js). Painel, gráfico e log leem o mesmo.
   await obdPoller.cycle();
@@ -333,11 +354,14 @@ function renderObdInfo() {
 // tudo; no Bluetooth com protocolo lento (C3: ~250 ms) 12 sinais deixavam a
 // rotação a cada ~1,5 s. Escolha salva por tipo de conexão; no Bluetooth o
 // padrão são os sinais da 1ª versão do painel (rotação, velocidade, água,
-// ar, sonda, bateria) e há um teto. A bateria (ATRV) é do próprio
-// adaptador, rápida: não conta no teto.
+// ar, sonda, bateria) e há um teto. Não contam no teto a bateria (ATRV, do
+// próprio adaptador, rápida) e os lentos (relidos a cada 2 s ou mais: água,
+// ar, trim longo, baro, etanol — juntos ~15% do link a 200 ms por pedido).
+// O teto é dos rápidos (rotação, MAP, TPS, velocidade, sonda…), que dividem
+// o link entre si.
 const OBD_BT_MAX = 6;
 const OBD_BT_PADRAO = ['rpm', 'vssKmh', 'coolantC', 'iatC', SINAL_SONDA, 'batteryV'];
-const NAO_CONTA = new Set(['batteryV']);
+const LENTOS = new Set(['batteryV', ...OBD_PIDS.filter((d) => d.ms >= 2000).map((d) => d.key)]);
 
 const obdTransporte = () => (elm327.session.bluetooth ? 'bt' : 'usb');
 
@@ -350,7 +374,7 @@ function sinaisEscolhidos() {
   sel = disp.filter((k) => sel.includes(k));
   if (t === 'bt') {
     let n = 0;
-    sel = sel.filter((k) => NAO_CONTA.has(k) || ++n <= OBD_BT_MAX);
+    sel = sel.filter((k) => LENTOS.has(k) || ++n <= OBD_BT_MAX);
   }
   return new Set(sel);
 }
@@ -366,14 +390,14 @@ function renderObdSinais() {
   if (!elm327.isConnected()) { els.obdSinais.hidden = true; return; }
   const bt = obdTransporte() === 'bt';
   const sel = sinaisEscolhidos();
-  const contam = [...sel].filter((k) => !NAO_CONTA.has(k)).length;
+  const contam = [...sel].filter((k) => !LENTOS.has(k)).length;
   els.obdSinais.hidden = false;
   els.obdSinaisHint.textContent = bt
-    ? `Bluetooth: até ${OBD_BT_MAX} sinais (${contam} escolhidos; a bateria não conta). Menos sinais, leitura mais rápida.`
+    ? `Bluetooth: até ${OBD_BT_MAX} sinais rápidos (${contam} escolhidos; água, ar, bateria e outros lentos não contam). Menos sinais, leitura mais rápida.`
     : 'USB: pode ler todos. Menos sinais, leitura mais rápida.';
   els.obdSinaisLista.innerHTML = obdPoller.available().map(({ key, nome }) => {
     const on = sel.has(key);
-    const travado = bt && !on && !NAO_CONTA.has(key) && contam >= OBD_BT_MAX;
+    const travado = bt && !on && !LENTOS.has(key) && contam >= OBD_BT_MAX;
     return `<label class="field check">${nome}<input type="checkbox" data-sinal="${key}" ${on ? 'checked' : ''} ${travado ? 'disabled' : ''}></label>`;
   }).join('');
 }

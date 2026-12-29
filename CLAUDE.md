@@ -169,10 +169,12 @@ O Chrome do Android tem WebSerial, mas só lista portas **Bluetooth**
   (`reset(selecionados)`). Escolha no localStorage por conexão
   (`efi.obd.sinais.bt` / `.usb`). USB: padrão todos. **Bluetooth: padrão os
   sinais da 1ª versão do painel** (rotação, velocidade, água, ar, sonda,
-  bateria) **e no máximo 6** (`OBD_BT_MAX`; a bateria, ATRV do adaptador,
-  não conta). Motivo: o C3 pelo Bluetooth leva ~250 ms por pedido; com 12
-  sinais a rotação vinha a cada ~1,5 s (o log dele bate com a simulação),
-  com os 6 a cada ~0,7 s. A versão de antes de 21/12 parecia fluida porque
+  bateria) **e no máximo 6 rápidos** (`OBD_BT_MAX`; não contam a bateria,
+  ATRV do adaptador, e os lentos, `ms` ≥ 2000: água, ar, trim longo, baro,
+  etanol). MAP e TPS cabem junto do padrão, mas custam: a 200 ms por pedido
+  a rotação vai de ~0,5 s pra ~0,9 s (simulação). Motivo: o C3 pelo
+  Bluetooth leva ~250 ms por pedido; com 12 sinais a rotação vinha a cada
+  ~1,5 s (o log dele bate com a simulação), com os 6 a cada ~0,7 s. A versão de antes de 21/12 parecia fluida porque
   no painel só lia 5. Desenhar e gravar não pesam: o painel só redesenha
   quando chega dado (sem animação contínua).
 - **Resposta única:** o pedido do modo 01 vai com o nº de respostas no fim
@@ -183,6 +185,15 @@ O Chrome do Android tem WebSerial, mas só lista portas **Bluetooth**
   valor** (some só depois de 8 falhas seguidas, quando sai da lista): no
   C3 uma resposta atrasada apagava 1–3 sinais por um rodízio. Entre voltas
   do OBD2 a pausa é 5 ms (era 50).
+- **Resposta atrasada, busca de protocolo e ignição desligada** (12/2026,
+  vídeo do C3): resposta que passa dos 400 ms é esperada por mais até 3 s
+  (`LATE_MS`) — pedido novo no meio interrompe o ELM327 e a resposta velha
+  entrava no pedido seguinte. O `0100` da detecção espera até 10 s (busca de
+  protocolo; por isso a reconexão do ELM327 tem limite de 30 s, não 15);
+  com 400 ms o app às vezes ficava sem a lista de PIDs e com a sonda errada. Sem a lista, o `app.js` detecta de novo a cada 15 s. ECU
+  calada inteira não tira PID da lista (a falha só conta se a ECU respondeu
+  outra coisa desde a tentativa anterior dele); depois de 5 s sem resposta
+  os valores dela somem, a bateria fica, e voltam quando a ECU responde.
 - `dashboard.js` — porte de `DashboardView` em Canvas 2D. Leituras que
   dependem da tune só aparecem se ela tiver (lido ao conectar,
   `readConfig()`): FLEX, CONSUMO (VSS ligado) e IAC (lenta por passo ou

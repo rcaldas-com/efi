@@ -39,6 +39,14 @@ const NARROW_MS = 400; // = STFT/carga: o último dos rápidos
 // desejado) e o painel piscava, com buracos no log. Volta que não fecha em
 // max(2 s, 3× a duração normal) = link parado: tudo some.
 const ALIVE_MIN_MS = 2000;
+// ECU calada (ignição desligada): o adaptador segue respondendo (bateria) e
+// todo PID falha junto. Antes saíam todos depois de 8 falhas e o painel
+// ficava vazio até reconectar (C3, 12/2026). Agora a falha de um PID só
+// conta se a ECU respondeu outra coisa desde a tentativa anterior dele (o
+// problema é o PID, não a ECU) — ver _fail —, e sem resposta nenhuma da ECU
+// por max(5 s, 3× a volta) os valores dela somem da tela (não ficam
+// congelados) e voltam quando ela responder.
+const ECU_SILENT_MIN_MS = 5000;
 
 export class ObdPoller {
   constructor(elm) {
@@ -75,6 +83,7 @@ export class ObdPoller {
     this.values = {};
     this.lastCycleEnd = null;
     this.cycleMs = null;
+    this.lastEcuOk = null;
   }
 
   /** Tipo da sonda do banco 1: 'current' | 'ratio' (wideband) | 'narrow' | null. */
@@ -105,7 +114,18 @@ export class ObdPoller {
     this.values[key] = value;
   }
 
-  _fail(key, ok) {
+  /** A ECU respondeu alguma coisa há pouco? */
+  _ecuAlive(now) {
+    return this.lastEcuOk != null &&
+      now - this.lastEcuOk <= Math.max(ECU_SILENT_MIN_MS, 3 * (this.cycleMs ?? 0));
+  }
+
+  /** Conta falha seguida; true = tirar da lista. Item da ECU: `since` é a
+   * tentativa anterior dele, e a falha só conta se a ECU respondeu outra
+   * coisa depois dela. since = null: não depende da ECU (bateria). */
+  _fail(key, ok, since) {
+    const ecuAnswered = this.lastEcuOk != null && this.lastEcuOk > (since ?? -Infinity);
+    if (!ok && since !== null && !ecuAnswered) return false;
     const n = ok ? 0 : (this.fails.get(key) ?? 0) + 1;
     this.fails.set(key, n);
     return n >= MAX_FAILS;
@@ -123,13 +143,18 @@ export class ObdPoller {
     for (let i = 0; i < this.everyCycle.length; i++) {
       const s = this.everyCycle[i];
       if (!s) continue;
+      const since = this.last.get(`o2_${i}`);
       const r = await this.elm.readO2(s);
+      this.last.set(`o2_${i}`, now());
       const suf = i === 0 ? '' : '2';
       // Falhou: fica o último valor (não pisca); some se falhar sempre.
-      if (r.lambda != null) this._set(`lambda${suf}`, r.lambda);
+      if (r.lambda != null) {
+        this._set(`lambda${suf}`, r.lambda);
+        this.lastEcuOk = now();
+      }
       // Sem a lista de suportados (carro não respondeu 0100), a sonda que
       // nunca responde sai: banco 2 de motor com um banco só.
-      if (!this.elm.supported && this._fail(`o2_${i}`, r.lambda != null)) {
+      if (!this.elm.supported && this._fail(`o2_${i}`, r.lambda != null, since)) {
         this.everyCycle[i] = null;
         this.sensors[i] = null;
         delete this.values[`lambda${suf}`];
@@ -137,12 +162,17 @@ export class ObdPoller {
     }
     const extras = this.everyCycle.some(Boolean) ? 1 : 3;
     for (const d of this.pick(now(), extras)) {
+      const since = this.last.get(d.key);
       const v = await this._read(d);
-      this.last.set(d.key, now());
+      const t = now();
+      this.last.set(d.key, t);
       // Leitura que falha (resposta atrasada, NO DATA de vez em quando) não
       // apaga o valor: no C3 pelo Bluetooth isso fazia sinal sumir e voltar.
-      if (v != null) this._set(d.key, v);
-      if (this._fail(d.key, v != null)) {
+      if (v != null) {
+        this._set(d.key, v);
+        if (d !== BATTERY) this.lastEcuOk = t;
+      }
+      if (this._fail(d.key, v != null, d === BATTERY ? null : since)) {
         this.items = this.items.filter((x) => x !== d);
         delete this.values[d.key];
         if (d.sensor) this.sensors[this.sensors.indexOf(d.sensor)] = null;
@@ -154,12 +184,14 @@ export class ObdPoller {
     this.lastCycleEnd = end;
   }
 
-  /** Último valor de cada PID, enquanto o link estiver vivo (ver ALIVE_MIN_MS). */
+  /** Último valor de cada PID, enquanto o link estiver vivo (ver ALIVE_MIN_MS)
+   * — os da ECU, só enquanto ela responde (ver ECU_SILENT_MIN_MS). */
   snapshot(now = Date.now()) {
     const out = { timestamp: now, o2Kind: this.o2Kind };
     const alive = this.lastCycleEnd != null &&
       now - this.lastCycleEnd <= Math.max(ALIVE_MIN_MS, 3 * (this.cycleMs ?? 0));
-    for (const [k, v] of Object.entries(this.values)) out[k] = alive ? v : null;
+    const ecu = alive && this._ecuAlive(now);
+    for (const [k, v] of Object.entries(this.values)) out[k] = (k === BATTERY.key ? alive : ecu) ? v : null;
     return out;
   }
 }
