@@ -1,8 +1,8 @@
-// Configuração do módulo Bluetooth (HC-05/HC-06) do slot da Speeduino v0.4
+// Configuração do módulo Bluetooth (HC-05/HC-06) do slot da Speeduino v0.4 ou v0.3
 // pela própria ECU, ligada na USB — sem conversor USB-serial.
 //
-// No slot J2 da v0.4.4d o módulo fica na Serial0 (a mesma da USB) e o
-// EN/KEY do HC-05 no D3. O firmware com BT_AT_CONFIG (patch no
+// No slot o módulo fica na Serial0 (a mesma da USB) e o EN/KEY do HC-05
+// no D3 (v0.4.4d) ou no D15 (v0.3.7); quem escolhe o pino é o firmware. O firmware com BT_AT_CONFIG (patch no
 // obd2/firmware, speeduino/bt_at.h) só sabe fazer UMA troca AT por comando
 // 'Y': põe a Serial0 na velocidade pedida, sobe o KEY se pedido, manda o
 // texto, junta a resposta e volta a 115200. Toda a lógica (detecção, HC-05 ×
@@ -38,7 +38,7 @@ const MAX_MS = 3000;
 
 const STATUS_MSG = {
   [STATUS.ENGINE_RUNNING]: 'motor girando — desligue o motor (pode deixar a ignição ligada)',
-  [STATUS.KEY_UNAVAILABLE]: 'o pino KEY (D3) não está livre: a placa não é a v0.4 ou o D3 está em uso (VVT2)',
+  [STATUS.KEY_UNAVAILABLE]: 'o pino KEY do HC-05 não está livre: na v0.4 é o D3 (VVT2 desligado), na v0.3 o D15 (Serial3 desligada e firmware atualizado); outras placas não têm',
   [STATUS.BAD_REQUEST]: 'pedido inválido (versão do efi e do firmware não batem?)',
   [STATUS.NOT_PRIMARY]: 'o comando precisa vir pela USB (Serial0), não pela Serial3',
   [STATUS.BUSY]: 'tooth/composite logger ligado — desligue no TunerStudio',
@@ -149,8 +149,8 @@ export class BtConfigurator {
       }
     }
     throw new BtAtError(keyOk
-      ? 'nenhum módulo respondeu. Confira se está encaixado no slot, se ninguém está conectado nele pelo Bluetooth (luz piscando rápido) e se a placa é a v0.4'
-      : 'nenhum HC-06 respondeu, e o HC-05 precisa do KEY no D3');
+      ? 'nenhum módulo respondeu. Confira se está encaixado no slot, se ninguém está conectado nele pelo Bluetooth (luz piscando rápido) e se a placa é a v0.4 ou a v0.3'
+      : 'nenhum HC-06 respondeu, e o HC-05 precisa do pino KEY (D3 na v0.4, D15 na v0.3)');
   }
 
   async _hc05Info(baud) {

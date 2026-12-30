@@ -1,5 +1,5 @@
 // Seção "Bluetooth do slot" da tela de firmware: detecta o HC-05/HC-06
-// encaixado na Speeduino v0.4 e grava nome, PIN e 115200 por ele, com a ECU
+// encaixado na Speeduino v0.4 ou v0.3 e grava nome, PIN e 115200 por ele, com a ECU
 // ligada na USB (lógica em btConfig.js; firmware precisa do BT_AT_CONFIG).
 // Independente do backend de builds: funciona só com o navegador.
 import { SpeeduinoManager } from './speeduino.js';
