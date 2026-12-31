@@ -8,18 +8,33 @@
 //
 // Ajustes da injeção (tune): a base aprovada pelo admin (fw.py tune enviar)
 // com os ajustes do dono dentro dos limites; a gravação é tuneWriter.js
-// (backup no servidor antes, RAM conferida antes do burn).
+// (backup no servidor antes, RAM conferida antes do burn). A calibração do
+// acelerador (tpsPanel.js) é do carro: gravar a tune não a desfaz.
 import { gravarFirmware } from './flasher.js';
 import { api, loginUrl } from './carApi.js';
 import { SpeeduinoManager } from './speeduino.js';
 import { gravarTune, bytesParaB64 } from './tuneWriter.js';
+import { criarPainelTps } from './tpsPanel.js';
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 let carroAtual = null; // resposta do GET cars/:id
 let tuneAtual = null; // resposta do GET cars/:id/tune (null = sem tune aprovada)
+let calibracaoAtual; // { tps } do car app; undefined = car app sem a rota
 let gravando = false;
+const painelTps = criarPainelTps({
+  bloqueado: () => gravando,
+  aoMudar: () => { atualizarBotaoFirmware(); atualizarBotoesTune(); },
+  aoCalibrar: (tps) => { calibracaoAtual = { tps }; },
+  serialOk,
+});
+// A porta é uma só: firmware, tune e acelerador não abrem juntos.
+const ocupado = () => gravando || painelTps.ativo();
+
+function atualizarBotaoFirmware() {
+  $('btn-gravar').disabled = ocupado() || !carroAtual?.versao || !carroAtual?.variante || !serialOk();
+}
 
 function aviso(texto, ok = false) {
   const el = $('aviso');
@@ -92,7 +107,7 @@ function desenharCarro() {
     $('versao').innerHTML = '<p class="dica">Ainda não há firmware publicado para este carro.</p>';
     $('opcoes').innerHTML = '';
     $('variante').textContent = '';
-    $('btn-gravar').disabled = true;
+    atualizarBotaoFirmware();
     return;
   }
   const v = c.versao;
@@ -119,7 +134,7 @@ function desenharVariante() {
   const v = c.variante;
   if (!v) {
     $('variante').textContent = 'Essa combinação de opções não existe nesta versão.';
-    $('btn-gravar').disabled = true;
+    atualizarBotaoFirmware();
     return;
   }
   const igual = c.gravado && c.gravado.sha256 === v.sha256 && c.gravado.releaseId === c.versao.id;
@@ -127,7 +142,7 @@ function desenharVariante() {
     `Firmware desta combinação: Flash ${v.uso.Flash?.split(' ')[0] || '?'}, RAM ${v.uso.RAM?.split(' ')[0] || '?'}.`,
     igual ? `É o mesmo gravado pelo site em ${fmtData(c.gravado.em)}.` : '',
   ].filter(Boolean).join(' ');
-  $('btn-gravar').disabled = gravando || !serialOk();
+  atualizarBotaoFirmware();
 }
 
 async function mudarOpcao(input) {
@@ -157,8 +172,9 @@ async function gravar() {
   const c = carroAtual;
   if (!confirm(`Gravar o firmware ${c.versao.id} na ECU do ${c.carro.nome}?`)) return;
   gravando = true;
-  $('btn-gravar').disabled = true;
+  atualizarBotaoFirmware();
   atualizarBotoesTune();
+  painelTps.atualizar();
   caixas.forEach((x) => { x.disabled = true; });
   $('grv-log').textContent = '';
   try {
@@ -189,17 +205,24 @@ async function gravar() {
   } finally {
     gravando = false;
     caixas.forEach((x) => { x.disabled = false; });
-    if (carroAtual?.variante) $('btn-gravar').disabled = !serialOk();
+    atualizarBotaoFirmware();
     atualizarBotoesTune();
+    painelTps.atualizar();
   }
 }
 
 // ------------------------------------------------------------------- tune
 async function carregarTune(id) {
   try {
-    tuneAtual = (await api(`cars/${id}/tune`)).tune;
+    const r = await api(`cars/${id}/tune`);
+    if (carroAtual?.carro._id !== id) return; // trocou de carro no meio
+    tuneAtual = r.tune;
+    calibracaoAtual = r.calibracao;
+    painelTps.abrir(carroAtual.carro, calibracaoAtual);
   } catch (e) {
     tuneAtual = null;
+    calibracaoAtual = undefined;
+    painelTps.esconder();
     // 404: carro sem ECU configurada. Sem status: o car app ainda sem a rota
     // (deploy do efi antes do car) — o 404 do Next vem sem CORS e o fetch
     // falha como rede; o GET do carro logo antes respondeu. Nos dois casos a
@@ -268,7 +291,7 @@ function atualizarBotoesTune() {
     l.classList.toggle('mudou', mudou.includes(l.querySelector('input').dataset.campo));
   });
   $('tune-salvar').disabled = gravando || !mudou.length;
-  $('tune-gravar').disabled = gravando || !t || !t.compativel || mudou.length > 0 || !serialOk();
+  $('tune-gravar').disabled = ocupado() || !t || !t.compativel || mudou.length > 0 || !serialOk();
   if (mudou.length) $('tune-estado').textContent = 'Salve os ajustes antes de gravar.';
   else if ($('tune-estado').textContent === 'Salve os ajustes antes de gravar.') $('tune-estado').textContent = '';
 }
@@ -303,13 +326,14 @@ async function gravarAjustes() {
   if (!confirm(`Gravar os ajustes da injeção na ECU do ${carroAtual.carro.nome}?`)) return;
   gravando = true;
   atualizarBotoesTune();
-  $('btn-gravar').disabled = true;
+  atualizarBotaoFirmware();
+  painelTps.atualizar();
   caixas.forEach((x) => { x.disabled = true; });
   $('tune-log').textContent = '';
   let sd = null;
   try {
     // de novo do servidor: base e ajustes podem ter mudado em outra aba
-    const t = (await api(`cars/${id}/tune`)).tune;
+    const { tune: t, calibracao } = await api(`cars/${id}/tune`);
     if (!t) throw new Error('o carro não tem mais tune aprovada');
     if (!t.compativel) throw new Error(t.motivo || 'a tune não é do firmware do carro');
     tuneAtual = t;
@@ -318,6 +342,7 @@ async function gravarAjustes() {
     document.querySelector('.tune-progresso').hidden = false;
     const r = await gravarTune(sd, t, {
       log: logTune,
+      calibracao: calibracao?.tps ?? null,
       onProgresso: (fase, feito, total) => {
         $('tune-barra').style.width = `${(100 * feito) / total}%`;
         $('tune-fase').textContent = `${fase} ${feito}/${total}`;
@@ -338,7 +363,9 @@ async function gravarAjustes() {
         logTune(`gravado, mas não consegui registrar no histórico: ${e.message}`);
       }
     }
-    aviso(r.alteradas.length ? 'Ajustes gravados na ECU e conferidos.' : 'A ECU já estava com estes ajustes.', true);
+    const calibrar = r.tps === 'base';
+    aviso(`${r.alteradas.length ? 'Ajustes gravados na ECU e conferidos.' : 'A ECU já estava com estes ajustes.'}${calibrar
+      ? ' Falta calibrar o acelerador: a ECU ficou sem uma calibração deste carro.' : ''}`, !calibrar);
     tuneAtual = (await api(`cars/${id}/tune`)).tune;
   } catch (e) {
     if (e.name === 'NotFoundError') logTune('nenhuma porta escolhida');
@@ -347,15 +374,17 @@ async function gravarAjustes() {
     if (sd) await sd.disconnect().catch(() => {});
     gravando = false;
     caixas.forEach((x) => { x.disabled = false; });
-    if (carroAtual?.variante) $('btn-gravar').disabled = !serialOk();
+    atualizarBotaoFirmware();
     desenharTune();
+    painelTps.atualizar();
   }
 }
 
 // ---------------------------------------------------------------- eventos
 document.addEventListener('click', (ev) => {
   const b = ev.target.closest('[data-carro]');
-  if (b && !gravando) abrirCarro(b.dataset.carro);
+  if (b && !ocupado()) abrirCarro(b.dataset.carro);
+  else if (b && painelTps.ativo()) aviso('Desconecte a ECU em "Calibrar acelerador" antes de trocar de carro.');
 });
 document.addEventListener('change', (ev) => {
   if (ev.target.matches('#opcoes input[data-flag]')) mudarOpcao(ev.target);
@@ -367,7 +396,7 @@ $('btn-gravar').addEventListener('click', gravar);
 $('tune-salvar').addEventListener('click', salvarTune);
 $('tune-gravar').addEventListener('click', gravarAjustes);
 window.addEventListener('beforeunload', (ev) => {
-  if (gravando) { ev.preventDefault(); ev.returnValue = ''; }
+  if (gravando || painelTps.ocupado()) { ev.preventDefault(); ev.returnValue = ''; }
 });
 
 if (!serialOk()) {

@@ -118,3 +118,11 @@ test('bloco: burn pendente (status4 bit 4) separado da ventoinha (bit 3)', () =>
   assert.equal(d.burnPending, 0);
   assert.equal(d.fanOn, 1);
 });
+
+test('tpsADC é o byte 74 dos canais de saída, sem escala', () => {
+  const m = new SpeeduinoManager();
+  const d = {};
+  m._parseBlock(block({ 25: 100, 73: 11, 74: 187, 75: 22 }), d);
+  assert.equal(d.tpsADC, 187);
+  assert.equal(d.tpsPct, 50);
+});

@@ -30,6 +30,9 @@ export const PAGE_CHUNK = 128;
 const PAGE_RESPONSE_MAX = 2 + 1 + PAGE_CHUNK + 4;
 const PAGE_TIMEOUT_MS = 1500;
 export const EXPECTED_SIGNATURE = 'speeduino 202501';
+// Tamanho de cada página da tune nesse firmware (pageSize do speeduino.ini),
+// pra ler a ECU inteira sem depender da tune aprovada.
+export const PAGE_SIZES = [128, 288, 288, 128, 288, 128, 240, 384, 192, 192, 288, 192, 128, 288, 256];
 
 // tamanho[2] + SERIAL_RC_OK(1) + bloco(130) + CRC[4], com folga.
 const MAX_RESPONSE_SIZE = 2 + 1 + OCH_BLOCK_SIZE + 4 + 8;
@@ -330,6 +333,8 @@ export class SpeeduinoManager {
     data.tpsDot = this._s16le(block, 22);
     data.advanceDeg = this._s8(block, 24);
     data.tpsPct = this._u8(block, 25) * 0.5;
+    // tpsADC = U08, 74: sinal do sensor sem a calibração (0–255 = 0–5 V).
+    data.tpsADC = this._u8(block, 74);
     // rpmDOT = scalar, S16, 33.
     data.rpmDot = this._s16le(block, 33);
     data.ethanolPct = this._u8(block, 35);

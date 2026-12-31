@@ -61,7 +61,7 @@
       <h2>Ajustes da injeção</h2>
       <p class="dica">A tune do carro é a aprovada pelo responsável pela injeção. Você pode mudar os itens abaixo dentro
         dos limites dele; o resto fica como na tune aprovada. Gravar aqui também desfaz mudanças feitas pelo
-        TunerStudio.</p>
+        TunerStudio, menos a calibração do acelerador, que é preservada.</p>
       <div id="tune-info"></div>
       <div id="tune-ajustes"></div>
       <div class="botoes-esq">
@@ -85,6 +85,51 @@
         <span id="tune-fase"></span>
       </div>
       <pre id="tune-log" hidden></pre>
+    </section>
+
+    <section id="sec-tps" hidden>
+      <h2>Calibrar acelerador</h2>
+      <p class="dica">Ensina à ECU onde fica o pedal solto e o pedal no fundo neste carro. Refaça se trocar o sensor, o
+        cabo ou o corpo de borboleta.</p>
+      <div id="tps-salva"></div>
+      <p id="tps-ts" class="dica" hidden>Usa o TunerStudio? Carregue a tune da ECU para o projeto antes de restaurar um
+        arquivo antigo, senão a calibração antiga volta.</p>
+      <fieldset id="tps-checklist">
+        <legend>Antes de conectar</legend>
+        <label><input type="checkbox"> Motor desligado e ignição ligada, a ECU no computador pelo cabo USB</label>
+        <label><input type="checkbox"> TunerStudio (ou outro programa) fechado — a porta é uma só</label>
+        <label><input type="checkbox"> A ECU ligada é a deste carro</label>
+      </fieldset>
+      <div class="botoes-esq">
+        <button id="tps-conectar">Escolher a porta e conectar</button>
+        <button id="tps-desconectar" class="sec" hidden>Desconectar</button>
+      </div>
+      <dl id="tps-vivo" class="info-build" hidden>
+        <dt>Sinal do sensor</dt><dd id="tps-adc" class="mono"></dd>
+        <dt>TPS agora</dt><dd id="tps-pct" class="mono"></dd>
+        <dt>Calibração na ECU</dt><dd id="tps-ecu"></dd>
+      </dl>
+      <p id="tps-motor" class="alerta" hidden></p>
+      <ol id="tps-passos" class="passos" hidden>
+        <li><span>Pise uma vez até o fundo, <b>solte o pedal</b> e tire o pé.</span>
+          <button id="tps-cap-fechado">Capturar pedal solto</button> <span id="tps-val-fechado" class="mono"></span></li>
+        <li><span><b>Pise até o fundo e segure</b> parado enquanto captura.</span>
+          <button id="tps-cap-aberto">Capturar pedal no fundo</button> <span id="tps-val-aberto" class="mono"></span></li>
+        <li><span>Grave na ECU. A tune atual é guardada no servidor antes; só a calibração muda.</span>
+          <button id="tps-gravar">Gravar calibração</button>
+          <div id="tps-resultado"></div>
+          <div id="tps-avisos"></div></li>
+        <li id="tps-conferir" hidden><span>Confira: <b>solte o pedal</b> e depois <b>pise até o fundo</b>.</span>
+          <div>Solto: <span id="tps-conf-solto" class="mono"></span></div>
+          <div>No fundo: <span id="tps-conf-fundo" class="mono"></span></div>
+          <div id="tps-conf-fim" class="dica"></div></li>
+      </ol>
+      <button id="tps-registrar" class="sec" hidden>Registrar de novo</button>
+      <div class="tps-progresso grv-progresso" hidden>
+        <div class="barra"><div id="tps-barra"></div></div>
+        <span id="tps-fase"></span>
+      </div>
+      <pre id="tps-log" hidden></pre>
     </section>
 
     <section id="sec-bt">

@@ -301,6 +301,22 @@ O Chrome do Android tem WebSerial, mas só lista portas **Bluetooth**
   `readSignature`/`readPage`/`writePage`/`burnPage` (pedaços de 128 bytes).
   Testado com ECU simulada (testes e Puppeteer); **ainda não numa ECU de
   verdade**.
+- **Calibrar acelerador** (seção do `gravar.html`, 12/2026): mede o ADC do
+  pedal solto e no fundo (`tpsADC`, offset 74 dos canais de saída) e grava
+  tpsMin = solto + 1 e tpsMax = fundo − 1 (página 1, offsets 44 e 45), pra
+  dar 0% e 100% cravados. Tela em `tpsPanel.js`, regras em `tpsCalib.js`
+  (captura de ~1 s com até 3 passos de variação; curso < 100 e invertido
+  bloqueiam; fora da faixa do Omega só avisa), gravação em
+  `gravarCalibracaoTps` (`tuneWriter.js`, mesma sequência da tune em
+  `escreverNaEcu`). Não precisa de tune aprovada: lê as 15 páginas por
+  `PAGE_SIZES` pro backup. Pede pra pisar e soltar antes da 1ª captura: o
+  filtro do TPS no firmware arredonda pra baixo e, subindo, pode parar uns
+  passos antes do valor real. Salva em `POST cars/:id/calibracao/tps`.
+  **Gravar a tune não desfaz a calibração** (`escolherTps`, decidido depois
+  de ler a ECU): vale a da ECU se tpsMax − tpsMin ≥ 100, mesmo feita no
+  TunerStudio; senão a salva no carro; senão a da base, com aviso. A tune
+  de outra assinatura de firmware é recusada: os offsets seriam outros.
+  Testado com ECU simulada; **ainda não numa ECU de verdade**.
 - Seção **Bluetooth do slot** da tela de firmware (`btPanel.js` +
   `btConfig.js`, sem depender do backend): com a ECU na USB, detecta o
   HC-05/HC-06 da v0.4 e grava nome, PIN e 115200 através da própria
