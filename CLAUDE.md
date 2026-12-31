@@ -194,6 +194,18 @@ O Chrome do Android tem WebSerial, mas só lista portas **Bluetooth**
   calada inteira não tira PID da lista (a falha só conta se a ECU respondeu
   outra coisa desde a tentativa anterior dele); depois de 5 s sem resposta
   os valores dela somem, a bateria fica, e voltam quando a ECU responde.
+- **Códigos de falha** (cartão do menu, 12/2026; só injeção original, pelo
+  ELM327): lê confirmados (modo 03), pendentes (07) e permanentes (0A) e
+  apaga (04). `dtc.js` decodifica (CAN com contagem e em pedaços; ISO/KWP em
+  pares com 0000) e tem as descrições em português, no próprio app; código
+  da marca só entra com fonte, e o texto diz a marca. NO DATA não é "nenhum
+  código" quando o 0101 conta falhas. O ELM327 atende um pedido por vez: poll
+  e falhas entram em fila (`comElm` no `app.js`), e durante a leitura ele
+  espera 400 ms por linha (`_patient`; o tempo do painel cortaria a lista).
+  **Zerar** relê, exige rotação 0 lida na hora e guarda a lista
+  (`efi.dtc.zerados`, últimas 10) antes de mandar o 04; conexão que caiu no
+  meio nunca recebe o 04 (`epoch`). Não lê o quadro congelado (modo 02).
+  Testado com adaptador simulado; **ainda não num carro**.
 - `dashboard.js` — porte de `DashboardView` em Canvas 2D. Leituras que
   dependem da tune só aparecem se ela tiver (lido ao conectar,
   `readConfig()`): FLEX, CONSUMO (VSS ligado) e IAC (lenta por passo ou

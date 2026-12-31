@@ -2,6 +2,7 @@
 // conversões portados do Elm327Manager.java (app Android) — mesmos valores,
 // pra manter os dois lados calibrados igual se um dia precisar comparar.
 import { SerialSession } from './serial.js';
+import { parseDtcs, parseMonitorStatus, isCanProtocol } from './dtc.js';
 
 const BAUD_RATE = 38400;
 const READ_TIMEOUT_MS = 400; // igual ao Android — respostas rápidas, ATST0A já limita o ELM327 a ~40ms por tentativa
@@ -18,6 +19,11 @@ const LATE_MS = 3000;
 // init lento leva segundos). Com 400 ms a detecção falhava às vezes:
 // "Protocolo ?", sem lista de PIDs e sonda errada (C3, 12/2026).
 const SEARCH_TIMEOUT_MS = 10000;
+// Códigos de falha: resposta em várias linhas, com pausa entre elas. O tempo
+// curto do painel (40 ms) cortaria a lista; durante a leitura o ELM327 espera
+// 400 ms por mais linhas. Apagar pode levar segundos na ECU.
+const DTC_TIMEOUT_MS = 5000;
+const DTC_CLEAR_TIMEOUT_MS = 10000;
 
 // CH340, FTDI, CP2102, Prolific — mesma lista do device_filter.xml do app
 // Android (clones de ELM327 USB mais comuns).
@@ -110,10 +116,14 @@ export class Elm327Manager {
     this.oneResponse = false;
     // Média de ms por pedido à ECU (diagnóstico: menu e registro).
     this.msPerRequest = null;
+    // Muda a cada conexão: leitura de falhas que ficou de uma conexão que
+    // caiu não pode mandar comando (muito menos apagar) na seguinte.
+    this.epoch = 0;
   }
 
   /** port: porta já autorizada (reconexão); sem ela, abre o seletor. */
   async connect(port = null, bluetooth = false) {
+    this.epoch++;
     await this.session.open(BAUD_RATE, ELM327_USB_FILTERS, port, bluetooth);
     this.connected = true;
     try {
@@ -251,6 +261,85 @@ export class Elm327Manager {
       console.warn('[ELM327] ATRV falhou:', e);
       return null;
     }
+  }
+
+  // ---- Códigos de falha (decodificação em dtc.js) ----
+
+  /** Roda fn(cmd) com o ELM327 esperando mais por linha, e volta ao tempo do
+   * painel no fim. cmd recusa se a conexão caiu ou mudou no meio. */
+  async _patient(fn) {
+    const epoch = this.epoch;
+    const alive = () => this.isConnected() && this.epoch === epoch;
+    const cmd = (c, ms = DTC_TIMEOUT_MS) => {
+      if (!alive()) throw new Error('a conexão com o adaptador caiu');
+      return this._cmd(c, ms);
+    };
+    try {
+      await cmd('ATAT1');
+      await cmd('ATST64'); // 100 × 4 ms
+      return await fn(cmd);
+    } finally {
+      if (alive()) {
+        await this._cmd('ATAT2');
+        await this._cmd('ATST0A');
+      }
+    }
+  }
+
+  async _readDtcs(cmd) {
+    const status = parseMonitorStatus((await cmd('0101')).replace(/[\r\n>\s]/g, '').toUpperCase());
+    if (!status) throw new Error('a injeção não respondeu: ligue a ignição e tente de novo');
+    const can = isCanProtocol(this.protocol);
+    const out = { t: Date.now(), mil: status.mil, confirmed: [], pending: null, permanent: null, failed: [] };
+    for (const [mode, key] of [['03', 'confirmed'], ['07', 'pending'], ['0A', 'permanent']]) {
+      const raw = await cmd(mode);
+      const r = parseDtcs(raw, mode, can);
+      // 7F = a ECU não tem este modo (comum no 0A). Mesmo caso do NO DATA.
+      const unsupported = mode !== '03' && r.state === 'error' && /7F0[7A]1[12]/.test(raw.replace(/\s/g, ''));
+      if (r.state === 'ok') out[key] = r.codes;
+      else if (r.state === 'none' || unsupported) {
+        if (mode === '03' && status.count > 0) out.failed.push(key);
+      } else {
+        out[key] = r.codes;
+        out.failed.push(key);
+      }
+    }
+    return out;
+  }
+
+  /** Códigos de falha: { t, mil, confirmed, pending, permanent, failed }.
+   * Lista null = a ECU não informa aquele tipo; `failed` = tipos com leitura
+   * incompleta. Só com o poll parado (ver comElm no app.js). */
+  async readDtcs() {
+    return this._patient((cmd) => this._readDtcs(cmd));
+  }
+
+  /** Apaga os códigos (modo 04), só com ignição ligada e motor parado. Lê
+   * antes e entrega em `save` (se `save` ou a leitura falhar, não apaga); lê
+   * de novo depois. Devolve { before, after }; after null = apagou, mas a
+   * leitura seguinte falhou. */
+  async clearDtcs(save) {
+    return this._patient(async (cmd) => {
+      const before = await this._readDtcs(cmd);
+      if (before.failed.includes('confirmed') || before.failed.includes('pending')) {
+        throw new Error('não deu pra ler a lista inteira antes de apagar; tente de novo');
+      }
+      // Motor conferido por último, colado no comando de apagar.
+      const rpm = pidBytes((await cmd('010C')).replace(/[\r\n>\s]/g, '').toUpperCase(), 0x0C, 2);
+      if (!rpm) throw new Error('não deu pra conferir se o motor está parado; tente de novo');
+      if (rpm[0] || rpm[1]) throw new Error('desligue o motor e deixe só a ignição ligada');
+      save(before);
+      const lines = (await cmd('04', DTC_CLEAR_TIMEOUT_MS)).toUpperCase().split(/[\r\n>]+/).map((l) => l.replace(/\s/g, ''));
+      if (!lines.some((l) => l.startsWith('44'))) {
+        throw new Error(lines.some((l) => l.startsWith('7F04'))
+          ? 'a injeção recusou apagar os códigos'
+          : 'a injeção não confirmou que apagou: leia de novo pra conferir');
+      }
+      await this._sleep(2000);
+      let after = null;
+      try { after = await this._readDtcs(cmd); } catch (e) { console.warn('[ELM327] releitura das falhas:', e); }
+      return { before, after };
+    });
   }
 
   async disconnect() {

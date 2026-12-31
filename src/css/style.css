@@ -669,6 +669,30 @@ body {
 #obd-sinais .field.check { margin: 4px 0; }
 #obd-sinais input:disabled { opacity: 0.35; }
 
+/* Códigos de falha (menu). */
+.dtc-list {
+  margin: 8px 0;
+  padding: 0;
+  list-style: none;
+}
+.dtc-list[hidden], .diag-actions[hidden], #dtc-old[hidden] { display: none; }
+.dtc-list li {
+  padding: 8px 0;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  line-height: 1.35;
+}
+.dtc-list .dtc-kind {
+  margin-left: 8px;
+  color: var(--faint);
+  font-size: 13px;
+}
+.dtc-list .dtc-desc { display: block; }
+#dtc-old summary {
+  margin-top: 8px;
+  color: var(--faint);
+  cursor: pointer;
+}
+
 /* Diagnóstico (menu): registro que sobrevive à recarga, pra copiar. */
 #diag-box summary {
   margin-top: 8px;

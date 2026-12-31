@@ -97,6 +97,22 @@
       </section>
 
       <section class="card">
+        <h3><svg viewBox="0 0 24 24" class="ic"><path d="M12 4l9 16H3zM12 10v4M12 17v.5"/></svg>Códigos de falha</h3>
+        <p id="dtc-hint" class="hint"></p>
+        <button id="btn-dtc-read" class="btn primary">Ler códigos</button>
+        <p id="dtc-status" class="hint" role="status"></p>
+        <ul id="dtc-list" class="dtc-list" hidden></ul>
+        <div id="dtc-actions" class="diag-actions" hidden>
+          <button id="btn-dtc-copy" class="btn secondary">Copiar</button>
+          <button id="btn-dtc-clear" class="btn danger-outline">Zerar</button>
+        </div>
+        <details id="dtc-old" hidden>
+          <summary>Códigos já zerados</summary>
+          <pre id="dtc-old-text" class="diag-text"></pre>
+        </details>
+      </section>
+
+      <section class="card">
         <h3><svg viewBox="0 0 24 24" class="ic"><circle cx="12" cy="12" r="7" class="fill"/></svg>Log (.msl)</h3>
         <button id="btn-log-start" class="btn rec-btn"><svg viewBox="0 0 24 24" class="ic"><circle cx="12" cy="12" r="7" class="fill"/></svg>Gravar log</button>
         <div id="log-recording" class="log-recording" hidden>

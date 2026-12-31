@@ -34,6 +34,7 @@ const SHELL = [
   'js/dashboard.js',
   'js/deviceLink.js',
   'js/diag.js',
+  'js/dtc.js',
   'js/elm327.js',
   'js/fuelTrip.js',
   'js/lambdaChart.js',

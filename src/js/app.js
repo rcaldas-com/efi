@@ -25,6 +25,7 @@ import { DeviceLink } from './deviceLink.js';
 import { BackgroundKeeper } from './background.js';
 import { VERSION } from './version.js';
 import { diag, diagText, diagClear, onDiag, withTimeout } from './diag.js';
+import { dtcItems, dtcText, dtcWarnings } from './dtc.js';
 
 const POLL_INTERVAL_MS = 50; // igual ao Android — os PIDs/timeouts do ELM327 já controlam o ritmo real
 // Entre voltas do OBD2: só um respiro pro navegador. Cada pedido já leva
@@ -36,6 +37,15 @@ const els = {
   diagText: document.getElementById('diag-text'),
   btnDiagCopy: document.getElementById('btn-diag-copy'),
   btnDiagClear: document.getElementById('btn-diag-clear'),
+  dtcHint: document.getElementById('dtc-hint'),
+  dtcStatus: document.getElementById('dtc-status'),
+  dtcList: document.getElementById('dtc-list'),
+  dtcActions: document.getElementById('dtc-actions'),
+  dtcOld: document.getElementById('dtc-old'),
+  dtcOldText: document.getElementById('dtc-old-text'),
+  btnDtcRead: document.getElementById('btn-dtc-read'),
+  btnDtcCopy: document.getElementById('btn-dtc-copy'),
+  btnDtcClear: document.getElementById('btn-dtc-clear'),
   btnSettings: document.getElementById('btn-settings'),
   btnCloseSettings: document.getElementById('btn-close-settings'),
   settingsPanel: document.getElementById('settings-panel'),
@@ -217,6 +227,7 @@ const elmLink = new DeviceLink({
     renderObdInfo();
     medirDepois();
     redetectarEm = Date.now() + REDETECTAR_MS;
+    renderDtc();
     updateConnectButtons();
     startPolling();
     updateWakeLock();
@@ -226,6 +237,7 @@ const elmLink = new DeviceLink({
     mslLogger.setObdKeys(null);
     renderObdInfo();
     renderObdSinais();
+    renderDtc();
     updateConnectButtons();
     updateWakeLock();
   },
@@ -263,10 +275,23 @@ async function disconnect() {
   updateWakeLock();
 }
 
+/** O ELM327 atende um pedido por vez: o poll e a leitura de falhas entram
+ * em fila, um espera o outro terminar. */
+let elmFila = Promise.resolve();
+function comElm(fn) {
+  const r = elmFila.then(fn);
+  elmFila = r.catch(() => {});
+  return r;
+}
+
+// Cada conexão tem o seu laço: um que ficou esperando a fila enquanto a
+// conexão caiu e voltou não pode seguir junto com o novo.
+let pollGen = 0;
+
 function startPolling() {
   if (polling) return;
   polling = true;
-  pollLoop();
+  pollLoop(++pollGen);
 }
 
 function stopPolling() {
@@ -274,17 +299,18 @@ function stopPolling() {
   if (pollTimer) clearTimeout(pollTimer);
 }
 
-async function pollLoop() {
-  if (!polling || !elm327.isConnected()) return;
+async function pollLoop(gen) {
+  const vale = () => polling && gen === pollGen && elm327.isConnected();
+  if (!vale()) return;
   if (!elm327.session.isReading()) { elmLink.check(); return; }
   // Exceção solta aqui matava o loop em silêncio (tela parada, porta "aberta").
   try {
-    await pollOnce();
+    await comElm(() => (vale() ? pollOnce() : null));
   } catch (e) {
     console.warn('[ELM327] poll:', e);
   }
-  if (polling) {
-    pollTimer = setTimeout(pollLoop, OBD_POLL_GAP_MS);
+  if (polling && gen === pollGen) {
+    pollTimer = setTimeout(pollLoop, OBD_POLL_GAP_MS, gen);
   }
 }
 
@@ -340,7 +366,8 @@ function speeduinoGivesSpeed() {
 
 /** Protocolo, sonda e PIDs do carro, no menu (diagnóstico pra carro novo). */
 function renderObdInfo() {
-  if (!elm327.isConnected()) { els.obdInfo.textContent = ''; return; }
+  // elmLink.up, não isConnected(): ao desconectar, o aviso vem antes de fechar a porta.
+  if (!elmLink.up) { els.obdInfo.textContent = ''; return; }
   const kind = { current: 'wideband (corrente)', ratio: 'wideband (tensão)', narrow: 'comum (0–1 V)' }[elm327.o2?.[0]?.kind] ?? 'nenhuma';
   const pids = elm327.supportedList();
   const ms = elm327.msPerRequest != null ? ` · ~${Math.round(elm327.msPerRequest)} ms por pedido` : '';
@@ -387,7 +414,7 @@ function aplicarSinais() {
 }
 
 function renderObdSinais() {
-  if (!elm327.isConnected()) { els.obdSinais.hidden = true; return; }
+  if (!elmLink.up) { els.obdSinais.hidden = true; return; }
   const bt = obdTransporte() === 'bt';
   const sel = sinaisEscolhidos();
   const contam = [...sel].filter((k) => !LENTOS.has(k)).length;
@@ -422,6 +449,109 @@ function medirDepois() {
     if (!els.settingsPanel.hidden) renderObdInfo();
   }, 20000);
 }
+
+// ---- Códigos de falha (OBD2) ----
+// Só injeção original, pelo ELM327. O painel para enquanto lê (uns segundos).
+// Zerar relê e guarda a lista antes de apagar (DTC_OLD_KEY, últimas 10).
+const DTC_OLD_KEY = 'efi.dtc.zerados';
+let dtc = null; // última leitura
+let dtcBusy = false;
+let dtcMsg = '';
+
+function dtcOld() {
+  try {
+    const v = JSON.parse(localStorage.getItem(DTC_OLD_KEY));
+    return Array.isArray(v) ? v : [];
+  } catch { return []; }
+}
+
+function renderDtc() {
+  const on = elmLink.up;
+  const items = dtc ? dtcItems(dtc) : [];
+  els.dtcHint.textContent = on
+    ? 'Ignição ligada. O painel para por alguns segundos durante a leitura.'
+    : 'Conecte o OBD2 (ELM327). Vale para carro com a injeção original.';
+  els.btnDtcRead.disabled = !on || dtcBusy;
+  els.dtcStatus.textContent = dtcMsg;
+  els.dtcList.hidden = !items.length;
+  els.dtcList.innerHTML = items.map((i) =>
+    `<li><strong>${i.code}</strong><span class="dtc-kind">${i.kinds.join(', ')}</span><span class="dtc-desc">${i.text}</span></li>`).join('');
+  els.dtcActions.hidden = !dtc;
+  // Só permanentes: o modo 04 não apaga.
+  els.btnDtcClear.hidden = !dtc || !(dtc.mil || dtc.confirmed.length || dtc.pending?.length);
+  els.btnDtcClear.disabled = !on || dtcBusy;
+  const old = dtcOld();
+  els.dtcOld.hidden = !old.length;
+  els.dtcOldText.textContent = [...old].reverse()
+    .map((r) => (r.cleared ? '' : 'Tentou zerar, sem confirmação da injeção\n') + dtcText(r)).join('\n\n');
+}
+
+function dtcResumo(r) {
+  const n = dtcItems(r).length;
+  return [
+    `${new Date(r.t).toLocaleTimeString('pt-BR')}: ${n === 0 ? 'nenhum código' : n === 1 ? '1 código' : `${n} códigos`}, luz da injeção ${r.mil ? 'acesa' : 'apagada'}.`,
+    ...dtcWarnings(r),
+  ].join(' ');
+}
+
+const dtcDiag = (r) => dtcItems(r).map((i) => `${i.code} (${i.kinds.join(', ')})`).join('; ') || 'nenhum';
+
+/** Trava os botões, roda na fila do ELM327 e mostra o erro, se houver. */
+async function dtcRun(msg, fn) {
+  if (dtcBusy) return;
+  dtcBusy = true;
+  dtcMsg = msg;
+  renderDtc();
+  try {
+    await comElm(fn);
+  } catch (e) {
+    dtcMsg = `⚠ ${e.message || e}`;
+    diag(`falhas: ${e.message || e}`);
+  } finally {
+    dtcBusy = false;
+    renderDtc();
+  }
+}
+
+els.btnDtcRead.addEventListener('click', () => dtcRun('Lendo…', async () => {
+  dtc = await elm327.readDtcs();
+  dtcMsg = dtcResumo(dtc);
+  diag(`falhas: ${dtcDiag(dtc)}`);
+}));
+
+els.btnDtcClear.addEventListener('click', () => {
+  if (!confirm('Zerar os códigos de falha?\n\n' +
+    'Desligue o motor e deixe a ignição ligada.\n\n' +
+    'Zerar não conserta: se o defeito continuar, o código volta. Apaga também os dados gravados na hora da falha ' +
+    'e pode apagar os ajustes que a injeção aprendeu (a lenta pode ficar estranha por alguns km).\n\n' +
+    'A lista fica guardada aqui em "Códigos já zerados".')) return;
+  dtcRun('Zerando… não desligue a ignição.', async () => {
+    const { before, after } = await elm327.clearDtcs((r) => {
+      localStorage.setItem(DTC_OLD_KEY, JSON.stringify([...dtcOld(), r].slice(-10)));
+      diag(`falhas: vai zerar ${dtcDiag(r)}`);
+    });
+    const old = dtcOld();
+    old[old.length - 1].cleared = true;
+    localStorage.setItem(DTC_OLD_KEY, JSON.stringify(old));
+    diag(`falhas: zerou; depois: ${after ? dtcDiag(after) : 'não deu pra reler'}`);
+    dtc = after;
+    if (!after) dtcMsg = 'Zerado, mas não deu pra ler de novo. Toque em Ler códigos pra conferir.';
+    else {
+      const era = new Set(dtcItems(before).map((i) => i.code));
+      const voltou = dtcItems(after).filter((i) => era.has(i.code)).map((i) => i.code);
+      dtcMsg = `Zerado. ${voltou.length ? `Continua: ${voltou.join(', ')}. ` : ''}${dtcResumo(after)}`;
+    }
+  });
+});
+
+els.btnDtcCopy.addEventListener('click', async () => {
+  try {
+    await navigator.clipboard.writeText(dtcText(dtc));
+    toast('Códigos copiados');
+  } catch {
+    toast('Não deu pra copiar');
+  }
+});
 
 // ---- Speeduino ----
 
@@ -599,6 +729,7 @@ function openSettings() {
   loadOdometerCars();
   renderObdInfo();
   renderObdSinais();
+  renderDtc();
   els.settingsPanel.hidden = false;
   syncBack();
 }
