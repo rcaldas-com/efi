@@ -208,8 +208,25 @@ O Chrome do Android tem WebSerial, mas só lista portas **Bluetooth**
   Testado com adaptador simulado; **ainda não num carro**.
 - `dashboard.js` — porte de `DashboardView` em Canvas 2D. Leituras que
   dependem da tune só aparecem se ela tiver (lido ao conectar,
-  `readConfig()`): FLEX, CONSUMO (VSS ligado) e IAC (lenta por passo ou
+  `readConfig()`): FLEX, CONSUMO (VSS ligado, ou velocidade do GPS) e IAC (lenta por passo ou
   PWM). A ventoinha é a luz da barra inferior.
+- **Cores** (padrão: verde = normal, amarelo = atenção, vermelho = limite;
+  azul = frio ou, no lambda, rico): lambda em faixas absolutas dadas pelo
+  usuário (`lambdaZone` no `lambdaChart.js`, painel e gráfico): verde
+  0,95–1,05, azul abaixo, amarelo acima, vermelho < 0,82 ou > 1,18. Até
+  01/2027 o painel coloria pela distância do alvo. MAP é sempre verde.
+- **Velocidade sem VSS** (`speedSource.js`, 01/2027; só com Speeduino): a ECU
+  manda 0 parado e sem fio. "Sem sinal" = VSS desligado na tune, ou VSS em 0
+  por 5 s com o GPS (ou o OBD2) em 15 km/h ou mais; nesse caso o GPS só liga
+  pra prova depois de 10 s somados acima de 1500 rpm sem pulso, então carro
+  com sensor bom nunca pede a localização. Fica guardado (`efi.vssSemSinal`)
+  e se desfaz com 1 s de VSS acima de 0. Ordem: VSS, OBD2, GPS. Vale pro
+  painel ("km/h · GPS"), consumo (sem a correção da distância) e a coluna
+  `Wheel Speed (kph)` do log; **não** soma no hodômetro do car app. Antes da
+  1ª leitura fica o 0 da ECU; GPS que perdeu o sinal (5 s) é vazio, não 0.
+  `data.speedSource` diz a fonte; o log não registra qual foi (o diagnóstico
+  sim). ~1 leitura/s, com atraso. Testado com GPS simulado; **ainda não num
+  celular**.
 - **Consumo instantâneo** (`fuelFlowLph` em `speeduino.js`): a Speeduino não
   calcula; é o mesmo princípio do TunerStudio (duty × vazão × bicos), menos o
   tempo morto — `(PW1 − injOpen×batCorrection) × nSquirts × rpm/2 × bicos ×
@@ -334,7 +351,7 @@ O Chrome do Android tem WebSerial, mas só lista portas **Bluetooth**
 ## Ainda não portado
 
 Tela de ponto (`KnockWatch` + `IgnitionChartView` do lambda_android, com REF
-e bipe), velocidade do GPS como coluna do log, e ajuste de célula de VE/ponto
+e bipe) e ajuste de célula de VE/ponto
 pelo app (ver o plano no `CLAUDE.md` do obd2: RAM primeiro, sem burn, Δ nas 4
 células; os comandos de página já existem no `speeduino.js`, usados pelos
 ajustes da injeção).

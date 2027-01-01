@@ -106,6 +106,8 @@ test('velocidade e marcha só com VSS na tune', async () => {
   const sem = await record(parsed({ vssMode: 0 }), { antes: true });
   assert.ok(!sem.names.includes('Wheel Speed (kph)'));
   assert.ok(!sem.names.includes('Gear'));
+  const gps = await record({ ...parsed({ vssMode: 0 }), vssKmh: 62.4, speedSource: 'gps' }, { antes: true });
+  assert.equal(gps.row[gps.names.indexOf('Wheel Speed (kph)')], '62');
   const com = await record(parsed({ vssMode: 2 }), { antes: true });
   const col = (n) => com.row[com.names.indexOf(n)];
   assert.equal(col('Wheel Speed (kph)'), '87');

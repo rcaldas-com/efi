@@ -43,6 +43,7 @@ const SHELL = [
   'js/obdPoller.js',
   'js/odometer.js',
   'js/serial.js',
+  'js/speedSource.js',
   'js/speeduino.js',
   'js/usbSerial.js',
   'js/version.js',

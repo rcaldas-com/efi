@@ -66,7 +66,7 @@ const COLUMN_NAMES = [
 //   log começa. Coluna vazia em todo o arquivo travava leitor de análise, e o
 //   ve_filter.py escolhe Lambda2 como referência só por ela existir no
 //   cabeçalho — no Omega 2.2 (sem OBD2) ele pegaria a vazia.
-// - Velocidade e marcha: só se a tune tem VSS (na dúvida, com a ECU ainda não
+// - Velocidade e marcha: só se a tune tem VSS ou a velocidade vem do GPS/OBD2 (na dúvida, com a ECU ainda não
 //   conectada, entram — zero não trava leitor, vazio travava).
 // - Fuel Temp/GfuelTemp: só com o flex ligado na tune.
 const LAMBDA2_COL = 12;
@@ -526,7 +526,7 @@ export class MslLogger {
     const withSd = !!sdFresh || !this._obdKeys;
     this._setColumns({
       lambda2: this._lambda2 != null,
-      vss: sd?.vssConfigured !== false,
+      vss: sd?.vssConfigured !== false || sd.speedSource === 'gps' || sd.speedSource === 'obd',
       fuelTemp: sd?.fuelTempC != null,
       sd: withSd,
       obd: this._obdKeys,

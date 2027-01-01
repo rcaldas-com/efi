@@ -23,6 +23,8 @@
 // padrão não tem). Duas fontes independentes, atualizadas por
 // updateData() (OBD2) e updateSpeeduinoData() separados.
 
+import { lambdaZone } from './lambdaChart.js';
+
 const COLOR_BG = '#16213E';
 const COLOR_GAUGE_BG = '#1E2A4A';
 const COLOR_ARC_BG = '#2A3A5C';
@@ -30,7 +32,6 @@ const COLOR_GREEN = '#4CAF50';
 const COLOR_YELLOW = '#FFC107';
 const COLOR_RED = '#F44336';
 const COLOR_BLUE = '#2196F3';
-const COLOR_CYAN = '#4DD0E1';
 const COLOR_TEXT = '#EEEEEE';
 const COLOR_LABEL = 'rgba(255,255,255,0.6)';
 const COLOR_UNIT = 'rgba(255,255,255,0.45)';
@@ -77,20 +78,16 @@ function tpsColor(t) {
 // Faixa/cores dadas pelo usuário (não existe equivalente no Android — lá é
 // ciano fixo): azul até 20°C, verde até 35, amarelo até 45, vermelho daí.
 function intakeAirColor(t) {
-  if (t == null) return COLOR_BLUE;
+  if (t == null) return COLOR_GREEN;
   if (t > 45) return COLOR_RED;
   if (t > 35) return COLOR_YELLOW;
   if (t > 20) return COLOR_GREEN;
   return COLOR_BLUE;
 }
-// Lambda pela distância do alvo da tune: até 3% verde, até 8% amarelo,
-// além disso vermelho. Sem alvo (stoich não lido), cor neutra.
-export function lambdaColor(lambda, target) {
-  if (lambda == null || !target) return COLOR_TEXT;
-  const dev = Math.abs(lambda / target - 1);
-  if (dev <= 0.03) return COLOR_GREEN;
-  if (dev <= 0.08) return COLOR_YELLOW;
-  return COLOR_RED;
+// Faixas absolutas, as mesmas do gráfico (lambdaZone); sem leitura, neutra.
+const LAMBDA_COLORS = { ok: COLOR_GREEN, rico: COLOR_BLUE, pobre: COLOR_YELLOW, extremo: COLOR_RED };
+export function lambdaColor(lambda) {
+  return lambda == null ? COLOR_TEXT : LAMBDA_COLORS[lambdaZone(lambda)];
 }
 
 function polar(cx, cy, r, deg) {
@@ -142,6 +139,8 @@ export class DashboardView {
     this.speeduinoCoolant = null;
     this.speeduinoIat = null;
     this.speeduinoSpeed = null;
+    // speeduinoSpeed veio do GPS do celular (carro sem VSS, speedSource.js).
+    this.speedGps = false;
     // Conexão caiu e está reconectando: os últimos valores ficam, apagados.
     this.speeduinoStale = false;
     // Config da tune (null = desconhecido → mostra).
@@ -158,7 +157,8 @@ export class DashboardView {
     // Consumo médio desde o último abastecimento (FuelTrip, do app).
     this.tripAvgKml = null;
     this.tripKm = 0;
-    // Correção da distância só pro consumo (hodômetro/GPS ÷ VSS); a
+    // Correção da distância só pro consumo (hodômetro/GPS ÷ VSS; não vale
+    // com a velocidade vindo do GPS, que já é a real); a
     // velocidade no mostrador continua a do VSS.
     this.distFactor = 1;
     // Toque numa leitura: o app decide o que fazer (MÉDIA → zerar).
@@ -222,6 +222,7 @@ export class DashboardView {
     this.speeduinoCoolant = data.coolantC ?? null;
     this.speeduinoIat = data.iatC ?? null;
     this.speeduinoSpeed = data.vssKmh ?? null;
+    this.speedGps = data.speedSource === 'gps';
     this.speeduinoIdle = data.idleLoad ?? null;
     this._averageConsumption(data.fuelLph ?? null, data.vssKmh ?? null, data.timestamp ?? Date.now());
     this.speeduinoStale = false;
@@ -287,6 +288,7 @@ export class DashboardView {
     this.speeduinoFlexPct = this.speeduinoTps = null;
     this.speeduinoLambda = this.speeduinoLambdaTarget = null;
     this.speeduinoRpm = this.speeduinoCoolant = this.speeduinoIat = this.speeduinoSpeed = null;
+    this.speedGps = false;
     this.speeduinoIdle = this.fuelLphRaw = this.fuelLphAvg = this.speedAvg = null;
     this._avgT = 0;
     this.speeduinoStale = false;
@@ -380,7 +382,7 @@ export class DashboardView {
     // ---- Faixa do meio: MAP | ÁGUA | AR | TPS ----
     const tb = tempsBox;
     const barH = tb.h;
-    const map = this._either(this.speeduinoMap, this.obdMap, COLOR_BLUE);
+    const map = this._either(this.speeduinoMap, this.obdMap, COLOR_GREEN);
     this._verticalBar(tb.x, tb.y, barW, barH, 'MAP',
       fmt(map.v), 'kPa', map.v != null ? map.v / 105 : 0, map.color, fonts);
     const tpsV = this.speeduinoTps ?? this.obdTps;
@@ -429,13 +431,13 @@ export class DashboardView {
     });
   }
 
-  /** top: par de consumo (só com VSS configurado — sem velocidade não há
-   * km/l). bottom: o resto. Com a Speeduino: Flex só se habilitado na tune
+  /** top: par de consumo (só com VSS configurado ou GPS — sem velocidade
+   * não há km/l). bottom: o resto. Com a Speeduino: Flex só se habilitado na tune
    * (desconhecido = mostra). Sem ela, só o que o OBD2 do carro tem: ponto,
    * baro, flex (PID 52) e os trims — IAC não existe no OBD2 padrão. A
    * ventoinha virou uma luz na barra inferior (app.js), não ocupa leitura. */
   _readoutItems() {
-    const top = this.vssEnabled === true ? [this._consumptionItem(), this._tripItem()] : [];
+    const top = this.vssEnabled === true || this.speedGps ? [this._consumptionItem(), this._tripItem()] : [];
     const items = [];
     const sdOn = this.speeduinoInUse;
     if (sdOn || this.obdAdvance != null) {
@@ -472,7 +474,7 @@ export class DashboardView {
     return {
       key: 'trip', label: 'MÉDIA',
       value: this.tripAvgKml != null ? (this.tripAvgKml >= 99.5 ? '99+' : this.tripAvgKml.toFixed(1)) : '—',
-      unit: `km/l · ${km} km`, color: COLOR_CYAN,
+      unit: `km/l · ${km} km`, color: COLOR_GREEN,
     };
   }
 
@@ -490,7 +492,7 @@ export class DashboardView {
     } else if (this.fuelLphAvg < 0.05) {
       item.value = '∞';
     } else {
-      const kml = (this.speedAvg * this.distFactor) / this.fuelLphAvg;
+      const kml = (this.speedAvg * (this.speedGps ? 1 : this.distFactor)) / this.fuelLphAvg;
       item.value = kml >= 99.5 ? '99+' : kml.toFixed(1);
     }
     return item;
@@ -576,10 +578,10 @@ export class DashboardView {
     const speedCol = this.shownSpeed != null ? speedColor(this.shownSpeed) : COLOR_TEXT;
     ctx.fillStyle = this.speed == null ? this._sd(speedCol) : speedCol;
     ctx.font = `bold ${Math.round(r * 0.38)}px sans-serif`;
-    ctx.fillText(this.shownSpeed != null ? String(this.shownSpeed) : '—', cx, cy + r * 0.27);
+    ctx.fillText(this.shownSpeed != null ? String(Math.round(this.shownSpeed)) : '—', cx, cy + r * 0.27);
     ctx.fillStyle = COLOR_UNIT;
     ctx.font = `${Math.round(r * 0.1)}px sans-serif`;
-    ctx.fillText('km/h', cx, cy + r * 0.41);
+    ctx.fillText(this.speed == null && this.speedGps ? 'km/h · GPS' : 'km/h', cx, cy + r * 0.41);
 
     // Lambda no vão de baixo, entre o "0" e o "7": valor grande colorido
     // pela distância do alvo, e o alvo da tune embaixo.
@@ -588,7 +590,7 @@ export class DashboardView {
     const lamSd = this.speeduinoLambda;
     const lam = lamSd ?? this.obdLambda;
     const target = this.speeduinoLambdaTarget ?? this.obdLambdaTarget;
-    const lamCol = lambdaColor(lam, target);
+    const lamCol = lambdaColor(lam);
     ctx.font = `bold ${Math.round(r * 0.21)}px sans-serif`;
     if (lam == null && this.obdO2V != null) {
       ctx.fillStyle = COLOR_TEXT;

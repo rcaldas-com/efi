@@ -45,8 +45,18 @@ function withAlpha(hex, alpha01) {
   return `rgba(${r},${g},${b},${alpha01})`;
 }
 
-// Mesmos limiares do Android: <0.88 ou >1.15 = extremo; <0.98 = rico;
-// >1.02 = pobre; senão estequiométrico.
+// Faixas do lambda, no gráfico e no painel (dadas pelo usuário, 01/2027; não
+// são as do Android): verde 0,95–1,05, azul abaixo (rico), amarelo acima
+// (pobre), vermelho abaixo de 0,82 ou acima de 1,18.
+export function lambdaZone(lambda) {
+  if (lambda < 0.82 || lambda > 1.18) return 'extremo';
+  if (lambda < 0.95) return 'rico';
+  if (lambda > 1.05) return 'pobre';
+  return 'ok';
+}
+const LINE_COLORS = { ok: COLOR_STOICH_LINE, rico: COLOR_RICH_LINE, pobre: COLOR_LEAN_LINE, extremo: COLOR_EXTREME_LINE };
+const TEXT_COLORS = { ok: COLOR_STOICH, rico: COLOR_RICH, pobre: COLOR_LEAN, extremo: COLOR_EXTREME };
+
 // Sonda comum: alta = rico (azul), baixa = pobre (amarelo), meio = troca.
 function voltsColor(v, line) {
   if (v == null) return line ? COLOR_STOICH_LINE : COLOR_STOICH;
@@ -56,19 +66,11 @@ function voltsColor(v, line) {
 }
 
 function lineColorFor(lambda) {
-  if (lambda == null) return COLOR_STOICH_LINE;
-  if (lambda < 0.88 || lambda > 1.15) return COLOR_EXTREME_LINE;
-  if (lambda < 0.98) return COLOR_RICH_LINE;
-  if (lambda > 1.02) return COLOR_LEAN_LINE;
-  return COLOR_STOICH_LINE;
+  return lambda == null ? COLOR_STOICH_LINE : LINE_COLORS[lambdaZone(lambda)];
 }
 
 function textColorFor(lambda) {
-  if (lambda == null) return COLOR_STOICH;
-  if (lambda < 0.88 || lambda > 1.15) return COLOR_EXTREME;
-  if (lambda < 0.98) return COLOR_RICH;
-  if (lambda > 1.02) return COLOR_LEAN;
-  return COLOR_STOICH;
+  return lambda == null ? COLOR_STOICH : TEXT_COLORS[lambdaZone(lambda)];
 }
 
 function lastNonNull(arr) {

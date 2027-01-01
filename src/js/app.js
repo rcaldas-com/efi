@@ -19,6 +19,7 @@ import { MslLogger, listDeviceLogs, downloadDeviceLog, deleteDeviceLog, deviceLo
 import { FuelTrip, calibratedFactor, CC_MIN_PER_LB_H } from './fuelTrip.js';
 import { Odometer } from './odometer.js';
 import { ObdPoller, SINAL_SONDA } from './obdPoller.js';
+import { SpeedSource, GpsSpeed } from './speedSource.js';
 import { api, loginUrl } from './carApi.js';
 import { serialAvailable, bluetoothAvailable } from './usbSerial.js';
 import { DeviceLink } from './deviceLink.js';
@@ -79,6 +80,8 @@ const els = {
   cfgVoltageHyst: document.getElementById('cfg-voltage-hyst'),
   cfgTempMax: document.getElementById('cfg-temp-max'),
   cfgTempHyst: document.getElementById('cfg-temp-hyst'),
+  cfgGps: document.getElementById('cfg-gps'),
+  gpsState: document.getElementById('gps-state'),
   cfgInjFlow: document.getElementById('cfg-inj-flow'),
   injFlowHint: document.getElementById('inj-flow-hint'),
   cfgDistFactor: document.getElementById('cfg-dist-factor'),
@@ -143,6 +146,7 @@ let pollTimer = null;
 let speeduinoPolling = false;
 let speeduinoPollTimer = null;
 let lastSpeeduinoData = null;
+let lastObdData = null;
 
 // Ícones (mesmo traço dos do HTML) pros botões que trocam de estado.
 const ICONS = {
@@ -337,6 +341,7 @@ async function pollOnce() {
   await obdPoller.cycle();
   const d = obdPoller.snapshot();
   mslLogger.updateObd(d);
+  lastObdData = d;
 
   if (screen === 'lambda') {
     const narrow = d.o2Kind === 'narrow';
@@ -358,10 +363,10 @@ async function pollOnce() {
   }
 }
 
-/** A Speeduino está lendo e tem VSS na tune? Aí a velocidade é a dela. */
+/** A Speeduino está lendo e o VSS dela vale? Aí a velocidade é a dela. */
 function speeduinoGivesSpeed() {
   const sd = lastSpeeduinoData;
-  return !!(sd && speeduino.isConnected() && sd.vssConfigured !== false && Date.now() - sd.timestamp < 2000);
+  return !!(sd && speeduino.isConnected() && sd.vssConfigured !== false && sd.speedSource === 'vss' && Date.now() - sd.timestamp < 2000);
 }
 
 /** Protocolo, sonda e PIDs do carro, no menu (diagnóstico pra carro novo). */
@@ -557,6 +562,57 @@ els.btnDtcCopy.addEventListener('click', async () => {
 
 // ~8 leituras falhas seguidas (500ms de timeout cada) ≈ 4s sem resposta =
 // conexão morta. Motor desligado não conta: a placa vive da USB e responde.
+// ---- Velocidade: VSS, OBD2 ou GPS (regras em speedSource.js) ----
+const GPS_KEY = 'efi.gps';
+const speedSource = new SpeedSource();
+const gps = new GpsSpeed();
+let gpsPermitido = localStorage.getItem(GPS_KEY) !== '0';
+let fonteAnterior = null;
+
+/** Troca data.vssKmh pela velocidade que vale e diz a fonte
+ * (data.speedSource): painel, log e consumo leem daqui. */
+function aplicarVelocidade(data) {
+  const t = data.timestamp;
+  const obdKmh = elm327.isConnected() && lastObdData && Date.now() - lastObdData.timestamp < 2000
+    ? lastObdData.vssKmh ?? null : null;
+  speedSource.update({ vssKmh: data.vssKmh, configured: data.vssConfigured, rpm: data.rpm, outraKmh: gps.kmh() ?? obdKmh, t });
+  if (gpsPermitido && speedSource.querGps && obdKmh == null) gps.start();
+  else gps.stop();
+  const usavel = gpsPermitido && gps.disponivel ? { kmh: gps.kmh(), teveLeitura: gps.teveLeitura } : null;
+  const { kmh, fonte } = speedSource.escolher(data.vssKmh, obdKmh, usavel);
+  data.vssKmh = kmh;
+  data.speedSource = fonte;
+  if (fonte !== fonteAnterior) {
+    if (fonteAnterior || fonte !== 'vss') {
+      diag(`velocidade: ${fonte}${speedSource.desligado ? ' (VSS desligado na tune)' : speedSource.morto ? ' (VSS sem sinal)' : ''}`);
+    }
+    if (fonte === 'gps') toast('A injeção não tem sinal de velocidade: usando o GPS do celular', 5000);
+    fonteAnterior = fonte;
+    renderGps();
+  }
+  return data;
+}
+
+function renderGps() {
+  els.cfgGps.checked = gpsPermitido;
+  els.gpsState.textContent = !gps.geo ? 'Este navegador não dá acesso ao GPS.'
+    : gps.negado ? 'Localização bloqueada: libere nas permissões do site e reabra o app.'
+      : gps.ligado ? (gps.teveLeitura ? 'GPS ligado.' : 'GPS ligado, esperando a primeira leitura.')
+        : 'GPS desligado agora.';
+}
+gps.onEstado = () => {
+  diag(`gps: ${gps.negado ? 'permissão negada' : gps.ligado ? (gps.teveLeitura ? 'lendo' : 'ligado') : 'desligado'}`);
+  renderGps();
+};
+els.cfgGps.addEventListener('change', () => {
+  gpsPermitido = els.cfgGps.checked;
+  localStorage.setItem(GPS_KEY, gpsPermitido ? '1' : '0');
+  gps.negado = false; // ligar de novo tenta outra vez a permissão
+  if (!gpsPermitido) gps.stop();
+  renderGps();
+});
+renderGps();
+
 const SPEEDUINO_MAX_FAILURES = 8;
 
 const speeduinoLink = new DeviceLink({
@@ -621,6 +677,8 @@ async function connectSpeeduino(bluetooth = false) {
 async function disconnectSpeeduino() {
   await speeduinoLink.disconnect();
   lastSpeeduinoData = null;
+  gps.stop();
+  fonteAnterior = null;
   updateFanLight(null);
   dashboard.clearSpeeduinoData();
   setSpeeduinoStatus('Speeduino desconectada');
@@ -667,9 +725,17 @@ async function speeduinoPollLoop() {
     speeduinoLink.reportRead(ok);
     if (ok) {
       updateFanLight(data);
+      aplicarVelocidade(data);
       mslLogger.updateSpeeduino(data);
-      fuelTrip.add(data.fuelLph, data.vssKmh != null ? data.vssKmh * distFactor : null, data.timestamp);
-      odometer.add(data.vssKmh != null ? data.vssKmh * distFactor : null, data.timestamp);
+      // A correção da distância é do sensor do carro; o GPS já é a real.
+      const fator = data.speedSource === 'gps' ? 1 : distFactor;
+      // GPS sem leitura agora (túnel): não soma litro sem km.
+      fuelTrip.add(data.speedSource === 'gps' && data.vssKmh == null ? null : data.fuelLph, data.vssKmh != null ? data.vssKmh * fator : null, data.timestamp);
+      // O hodômetro soma só o VSS aqui: a do OBD2 entra no pollOnce e a do GPS
+      // não vai pro km do carro.
+      if (data.vssConfigured !== false && data.speedSource === 'vss') {
+        odometer.add(data.vssKmh != null ? data.vssKmh * distFactor : null, data.timestamp);
+      }
       dashboard.setTrip(fuelTrip);
       lastSpeeduinoData = data;
       dashboard.updateSpeeduinoData(data);
@@ -758,8 +824,8 @@ function renderFuelSettings() {
   els.cfgInjFlow.value = injFlowLbH != null ? Number(injFlowLbH.toFixed(2)) : '';
   els.cfgDistFactor.value = (distFactor * 100).toFixed(1);
   els.injFlowHint.textContent = injFlowLbH
-    ? `= ${(injFlowLbH * CC_MIN_PER_LB_H).toFixed(0)} cc/min. Aparece no painel quando a tune tem VSS.`
-    : 'Aparece no painel quando a tune tem VSS. A Speeduino não guarda a vazão do bico (no TunerStudio fica no vehicle.properties).';
+    ? `= ${(injFlowLbH * CC_MIN_PER_LB_H).toFixed(0)} cc/min. Aparece no painel quando há velocidade (VSS ou GPS).`
+    : 'Aparece no painel quando há velocidade (VSS ou GPS). A Speeduino não guarda a vazão do bico (no TunerStudio fica no vehicle.properties).';
   const since = new Date(fuelTrip.since).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' });
   const avg = fuelTrip.avgKml;
   els.tripSummary.textContent = `Desde ${since}: ${fuelTrip.km.toFixed(1)} km, ${fuelTrip.liters.toFixed(2)} L` +

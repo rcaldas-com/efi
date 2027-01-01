@@ -130,16 +130,27 @@
       </section>
 
       <section class="card">
+        <h3><svg viewBox="0 0 24 24" class="ic"><path d="M12 21s7-6.2 7-11a7 7 0 0 0-14 0c0 4.8 7 11 7 11z"/><circle cx="12" cy="10" r="2.5"/></svg>Velocidade</h3>
+        <label class="field check">Usar o GPS se a Speeduino não tiver sinal
+          <input id="cfg-gps" type="checkbox">
+        </label>
+        <p class="hint">Entra sozinho quando o VSS está desligado na tune ou fica em 0 com o carro andando, no painel, no
+          consumo e no log. Precisa da permissão de localização e do app na frente. Não soma no hodômetro do car app.
+          <span id="gps-state"></span></p>
+      </section>
+
+      <section class="card">
         <h3><svg viewBox="0 0 24 24" class="ic"><path d="M5 21V5a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v16M3 21h14M5 10h10M15 8l3 2v8a1.5 1.5 0 0 0 3 0v-7l-2-3"/></svg>Consumo</h3>
         <label class="field">Vazão do bico (lb/h)
           <input id="cfg-inj-flow" type="number" step="0.1" min="0" inputmode="decimal" placeholder="ex.: 19">
         </label>
-        <p class="hint" id="inj-flow-hint">Aparece no painel quando a tune tem VSS. A Speeduino não guarda
+        <p class="hint" id="inj-flow-hint">Aparece no painel quando há velocidade (VSS ou GPS). A Speeduino não guarda
           a vazão do bico (no TunerStudio fica no vehicle.properties).</p>
         <label class="field">Correção da distância (%)
           <input id="cfg-dist-factor" type="number" step="0.1" min="1" inputmode="decimal">
         </label>
-        <p class="hint">Para o consumo e o hodômetro do car app: a velocidade no painel continua a do VSS.</p>
+        <p class="hint">Para o consumo e o hodômetro do car app: a velocidade no painel continua a do VSS. Não
+          vale quando a velocidade vem do GPS.</p>
         <div id="trip-summary" class="trip-summary"></div>
         <button id="btn-trip-reset" class="btn secondary"><svg viewBox="0 0 24 24" class="ic"><path d="M5 21V5a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v16M3 21h14M5 10h10M15 8l3 2v8a1.5 1.5 0 0 0 3 0v-7l-2-3"/></svg>Zerar média (tanque cheio)</button>
         <label class="field">Litros que couberam ao reabastecer
